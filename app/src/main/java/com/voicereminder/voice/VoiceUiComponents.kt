@@ -1,102 +1,255 @@
 package com.voicereminder.voice
 
-import androidx.compose.animation.*
-import androidx.compose.animation.core.*
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
+import com.voicereminder.R
+import com.voicereminder.ui.theme.RhiviiColors
+import com.voicereminder.ui.theme.RhiviiTypography
+import kotlin.math.roundToInt
 
+private val PillSurfaceDark = Color(0xEB221814)
+private val PillSurfaceMid = Color(0xEB30231E)
+private val PillBorderOrange = Color(0xCCF47716)
+private val PillSubtleGlow = Color(0x4DF47716)
+
+/**
+ * In-app draggable floating voice assistant overlay.
+ * Only renders when voice interaction is active (idle standby stays unobtrusive or in the system overlay).
+ */
 @Composable
 fun VoiceActivationOverlay(
     uiState: VoiceUiState,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    onMicTap: () -> Unit = {},
+    onConfirmCommand: (String) -> Unit = {},
 ) {
     if (uiState.state == VoiceState.IDLE || uiState.state == VoiceState.LISTENING_FOR_WAKE_WORD) {
         return
     }
 
-    // Black semi-transparent background overlay
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0x99000000))
-            .clickable(onClick = onCancel),
-        contentAlignment = Alignment.BottomCenter
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .displayCutoutPadding()
+            .padding(horizontal = 14.dp, vertical = 18.dp),
+        contentAlignment = Alignment.BottomCenter,
     ) {
-        // Voice interaction surface
-        AnimatedVisibility(
-            visible = true,
-            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragEnd = { offsetX = 0f },
+                    ) { change, dragAmount ->
+                        change.consume()
+                        offsetX += dragAmount.x
+                        offsetY = (offsetY + dragAmount.y).coerceIn(-600f, 40f)
+                    }
+                },
         ) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp)
-                    .clickable(enabled = false) {}, // Prevent clicks from passing through
+            RhiviiFloatingAssistantPill(
+                uiState = uiState,
+                onMicTap = onMicTap,
+                onConfirmCommand = onConfirmCommand,
+                onCancel = onCancel,
+            )
+        }
+    }
+}
+
+/**
+ * Unified RHIVII Floating Voice Assistant Pill supporting all 7 states:
+ * 1. Idle / Wake-word standby
+ * 2. Listening
+ * 3. Processing
+ * 4. Command recognised (Confirm / Edit / Cancel)
+ * 5. Confirmation
+ * 6. Speaking response
+ * 7. Error / Permission denied
+ */
+@Composable
+fun RhiviiFloatingAssistantPill(
+    uiState: VoiceUiState,
+    onMicTap: () -> Unit,
+    onConfirmCommand: (String) -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "rhivii_pill_glow")
+    val pulse by infiniteTransition.animateFloat(
+        initialValue = 0.88f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pulse",
+    )
+
+    val isIdle = uiState.state == VoiceState.IDLE ||
+        uiState.state == VoiceState.STARTING_WAKE_WORD ||
+        uiState.state == VoiceState.LISTENING_FOR_WAKE_WORD
+
+    Surface(
+        shape = RoundedCornerShape(32.dp),
+        color = Color.Transparent,
+        border = BorderStroke(
+            width = if (isIdle) 1.dp else 1.4.dp,
+            brush = Brush.horizontalGradient(
+                colors = listOf(
+                    PillBorderOrange.copy(alpha = if (isIdle) 0.45f else 0.9f),
+                    Color(0xFFFFB26B).copy(alpha = if (isIdle) 0.3f else 0.75f),
+                    PillBorderOrange.copy(alpha = if (isIdle) 0.45f else 0.9f),
+                ),
+            ),
+        ),
+        modifier = modifier
+            .shadow(
+                elevation = if (isIdle) 10.dp else 18.dp,
                 shape = RoundedCornerShape(32.dp),
-                color = Color(0xFF1C1C1E),
-                shadowElevation = 12.dp
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    when (uiState.state) {
-                        VoiceState.WAKE_WORD_DETECTED, VoiceState.ACTIVATING -> {
-                            VoiceActivationAnimation()
-                        }
-                        VoiceState.LISTENING_FOR_COMMAND -> {
-                            VoiceListeningView(uiState.transcript, uiState.waveformAmplitude)
-                        }
-                        VoiceState.PROCESSING_COMMAND -> {
-                            VoiceProcessingView(uiState.transcript)
-                        }
-                        VoiceState.SPEAKING_RESPONSE -> {
-                            VoiceSuccessView(uiState.response)
-                        }
-                        VoiceState.ERROR -> {
-                            VoiceErrorView(uiState.error)
-                        }
-                        else -> {}
-                    }
-                    
-                    Spacer(modifier = Modifier.height(32.dp))
-                    
-                    // Cancel button
-                    if (uiState.state == VoiceState.LISTENING_FOR_COMMAND || uiState.state == VoiceState.WAKE_WORD_DETECTED) {
-                        Surface(
-                            shape = CircleShape,
-                            color = Color(0xFF3A3A3C),
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clickable(onClick = onCancel)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.Close, contentDescription = "Cancel", tint = Color.White)
-                            }
-                        }
-                    }
+                ambientColor = RhiviiColors.PrimaryOrange,
+                spotColor = RhiviiColors.PrimaryOrange,
+            )
+            .animateContentSize(animationSpec = tween(260, easing = FastOutSlowInEasing)),
+    ) {
+        Box(
+            modifier = Modifier
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(PillSurfaceDark, PillSurfaceMid, PillSurfaceDark),
+                    ),
+                )
+                .padding(
+                    horizontal = if (isIdle) 14.dp else 16.dp,
+                    vertical = if (isIdle) 10.dp else 12.dp,
+                ),
+        ) {
+            when (uiState.state) {
+                VoiceState.IDLE,
+                VoiceState.STARTING_WAKE_WORD,
+                VoiceState.LISTENING_FOR_WAKE_WORD -> {
+                    IdleStandbyContent(
+                        pulse = pulse,
+                        isWakeWordEnabled = uiState.isWakeWordEnabled,
+                        onMicTap = onMicTap,
+                    )
+                }
+
+                VoiceState.WAKE_WORD_DETECTED,
+                VoiceState.ACTIVATING,
+                VoiceState.LISTENING_FOR_COMMAND -> {
+                    ListeningContent(
+                        transcript = uiState.transcript,
+                        amplitude = uiState.waveformAmplitude,
+                        pulse = pulse,
+                        onMicTap = onMicTap,
+                        onCancel = onCancel,
+                    )
+                }
+
+                VoiceState.PROCESSING_COMMAND -> {
+                    ProcessingContent(
+                        transcript = uiState.transcript,
+                        onCancel = onCancel,
+                    )
+                }
+
+                VoiceState.COMMAND_RECOGNIZED -> {
+                    RecognizedCommandContent(
+                        transcript = uiState.transcript,
+                        preview = uiState.reminderPreview,
+                        onConfirm = onConfirmCommand,
+                        onCancel = onCancel,
+                    )
+                }
+
+                VoiceState.SPEAKING_RESPONSE -> {
+                    SpeakingResponseContent(
+                        message = uiState.response?.message ?: "Done.",
+                        pulse = pulse,
+                        onDismiss = onCancel,
+                    )
+                }
+
+                VoiceState.ERROR -> {
+                    ErrorContent(
+                        error = uiState.error ?: "Something went wrong",
+                        onRetry = onMicTap,
+                        onClose = onCancel,
+                    )
                 }
             }
         }
@@ -104,250 +257,455 @@ fun VoiceActivationOverlay(
 }
 
 @Composable
-private fun VoiceActivationAnimation() {
-    val infiniteTransition = rememberInfiniteTransition(label = "orb_pulse")
-    val scale by infiniteTransition.animateFloat(
-        initialValue = 0.9f,
-        targetValue = 1.25f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "scale"
-    )
-
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(contentAlignment = Alignment.Center) {
-            // Glowing outer halo
-            Box(
-                modifier = Modifier
-                    .size(90.dp * scale)
-                    .clip(CircleShape)
-                    .background(Color(0xFF5E5CE6).copy(alpha = 0.25f))
-            )
-            // Core glowing orb
-            Box(
-                modifier = Modifier
-                    .size(68.dp)
-                    .clip(CircleShape)
-                    .background(
-                        androidx.compose.ui.graphics.Brush.radialGradient(
-                            listOf(Color(0xFF818CF8), Color(0xFF4F46E5), Color(0xFF312E81))
-                        )
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Default.Mic, contentDescription = null, tint = Color.White, modifier = Modifier.size(34.dp))
-            }
-        }
-        Spacer(modifier = Modifier.height(20.dp))
-        Text("I'm listening...", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(modifier = Modifier.height(4.dp))
-        Text("Speak your reminder or command", color = Color(0xFFA1A1AA), fontSize = 14.sp)
-    }
-}
-
-@Composable
-private fun VoiceListeningView(transcript: String, amplitude: Float) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-        // Siri-like Multi-Frequency Wave
-        OriginalVoiceWave(amplitude)
-        
-        Spacer(modifier = Modifier.height(24.dp))
-        
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = Color(0xFF27272A),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = if (transcript.isBlank()) "Listening..." else transcript,
-                    color = if (transcript.isBlank()) Color(0xFFA1A1AA) else Color.White,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.Center,
-                    lineHeight = 28.sp
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun OriginalVoiceWave(amplitude: Float) {
-    val smoothAmplitude by animateFloatAsState(
-        targetValue = amplitude.coerceIn(0.15f, 1f),
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
-        label = "amplitude"
-    )
-    
-    val infiniteTransition = rememberInfiniteTransition(label = "wave_phase")
-    val phase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 2f * Math.PI.toFloat(),
-        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)),
-        label = "phase"
-    )
-
-    // Siri gradient colors
-    val barColors = listOf(
-        Color(0xFF38BDF8), // Sky blue
-        Color(0xFF818CF8), // Indigo
-        Color(0xFFC084FC), // Violet
-        Color(0xFFF472B6), // Pink
-        Color(0xFFC084FC), // Violet
-        Color(0xFF818CF8), // Indigo
-        Color(0xFF34D399), // Emerald
-    )
-
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.height(72.dp)
-    ) {
-        val barCount = barColors.size
-        for (i in 0 until barCount) {
-            val barPhase = phase + (i * 0.9f)
-            val heightMultiplier = (Math.sin(barPhase.toDouble()).toFloat() * 0.5f + 0.5f) * smoothAmplitude
-            val height = (14.dp + (52.dp * heightMultiplier)).coerceIn(12.dp, 68.dp)
-            
-            Box(
-                modifier = Modifier
-                    .width(7.dp)
-                    .height(height)
-                    .clip(CircleShape)
-                    .background(barColors[i])
-            )
-        }
-    }
-}
-
-@Composable
-private fun VoiceProcessingView(transcript: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-        CircularProgressIndicator(
-            color = Color(0xFF818CF8),
-            strokeWidth = 3.dp,
-            modifier = Modifier.size(52.dp)
-        )
-        Spacer(modifier = Modifier.height(20.dp))
-        Text("Processing...", color = Color(0xFF818CF8), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = "\"$transcript\"",
-            color = Color.White,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-        )
-    }
-}
-
-@Composable
-private fun VoiceSuccessView(response: VoiceCommandResult?) {
-    val intent = response?.intent ?: ""
-    val (icon, bgColor) = when (intent) {
-        "call" -> Pair(Icons.Default.Done, Color(0xFF10B981))
-        "play_music" -> Pair(Icons.Default.Done, Color(0xFFF43F5E))
-        "open_app", "web_search" -> Pair(Icons.Default.Done, Color(0xFF3B82F6))
-        "create_document", "create_note" -> Pair(Icons.Default.Done, Color(0xFF8B5CF6))
-        else -> Pair(Icons.Default.Done, Color(0xFF10B981))
-    }
-
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-        Box(
-            modifier = Modifier
-                .size(60.dp)
-                .clip(CircleShape)
-                .background(bgColor),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(34.dp))
-        }
-        Spacer(modifier = Modifier.height(18.dp))
-        Text(
-            text = response?.message ?: "Done!",
-            color = Color.White,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
-            lineHeight = 26.sp,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-        )
-        if (intent in listOf("create_document", "create_note")) {
-            Spacer(modifier = Modifier.height(10.dp))
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = Color(0xFF27272A),
-                modifier = Modifier.padding(horizontal = 16.dp)
-            ) {
-                Text(
-                    text = "📄 Enhanced Document & PDF Saved to Notes",
-                    color = Color(0xFFA78BFA),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun VoiceErrorView(error: String?) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-        Box(
-            modifier = Modifier
-                .size(56.dp)
-                .clip(CircleShape)
-                .background(Color(0xFFEF4444)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Default.Warning, contentDescription = null, tint = Color.White, modifier = Modifier.size(30.dp))
-        }
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = "Sorry, I didn't catch that.",
-            color = Color.White,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center
-        )
-        if (error != null) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(text = error, color = Color(0xFFA1A1AA), fontSize = 13.sp, textAlign = TextAlign.Center)
-        }
-    }
-}
-
-@Composable
-fun IdleVoiceIndicator(
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
+private fun IdleStandbyContent(
+    pulse: Float,
+    isWakeWordEnabled: Boolean,
+    onMicTap: () -> Unit,
 ) {
-    // Subtle microphone indicator when idle
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = Color(0xFFE5E5EA).copy(alpha = 0.5f),
-        modifier = modifier.clickable(onClick = onClick)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.clickable(onClick = onMicTap),
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.rhivii_symbol_transparent_ivory_orange),
+            contentDescription = "RHIVII",
+            modifier = Modifier.size(26.dp),
+            contentScale = ContentScale.Fit,
+        )
+
+        Column {
+            Text(
+                text = "Hey RHIVII",
+                color = RhiviiColors.WarmIvory,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = if (isWakeWordEnabled) "Tap or say the wake word" else "Tap mic to speak",
+                color = RhiviiColors.WarmIvory.copy(alpha = 0.72f),
+                fontSize = 11.sp,
+            )
+        }
+
+        Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .size((36 * pulse).dp)
+                    .clip(CircleShape)
+                    .background(PillSubtleGlow),
+            )
+            Surface(
+                onClick = onMicTap,
+                shape = CircleShape,
+                color = RhiviiColors.PrimaryOrange,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Filled.Mic,
+                        contentDescription = "Activate RHIVII",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ListeningContent(
+    transcript: String,
+    amplitude: Float,
+    pulse: Float,
+    onMicTap: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.widthIn(min = 290.dp, max = 350.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f),
         ) {
+            Image(
+                painter = painterResource(id = R.drawable.rhivii_symbol_transparent_ivory_orange),
+                contentDescription = "RHIVII",
+                modifier = Modifier.size(26.dp),
+                contentScale = ContentScale.Fit,
+            )
+            Spacer(Modifier.width(10.dp))
+            Column {
+                Text(
+                    text = "Listening...",
+                    color = RhiviiColors.WarmIvory,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = transcript.ifBlank { "Go ahead, I'm here." },
+                    color = RhiviiColors.WarmIvory.copy(alpha = 0.78f),
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Spacer(Modifier.width(8.dp))
+
+        // Glowing central orange microphone button
+        Box(contentAlignment = Alignment.Center) {
             Box(
                 modifier = Modifier
-                    .size(8.dp)
+                    .size((48 * pulse).dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF5E5CE6))
+                    .background(RhiviiColors.PrimaryOrange.copy(alpha = 0.28f)),
             )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text("Voice ready", color = Color(0xFF1D1D1F), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Surface(
+                onClick = onMicTap,
+                shape = CircleShape,
+                color = RhiviiColors.PrimaryOrange,
+                border = BorderStroke(1.5.dp, Color(0xFFFFC188)),
+                modifier = Modifier.size(44.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Filled.Mic,
+                        contentDescription = "Listening",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.width(10.dp))
+
+        // Live waveform driven by microphone amplitude
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.height(26.dp),
+        ) {
+            val level = (amplitude + 0.25f).coerceIn(0.25f, 1.0f)
+            listOf(0.4f, 0.7f, 1.0f, 0.8f, 0.5f, 0.35f).forEachIndexed { idx, base ->
+                val h = (24.dp * (base * level * if (idx % 2 == 0) pulse else 1f)).coerceIn(5.dp, 24.dp)
+                Box(
+                    modifier = Modifier
+                        .width(2.5.dp)
+                        .height(h)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (idx in 1..3) RhiviiColors.PrimaryOrange else RhiviiColors.WarmIvory),
+                )
+            }
+        }
+
+        Spacer(Modifier.width(10.dp))
+
+        Surface(
+            onClick = onCancel,
+            shape = CircleShape,
+            color = Color.White.copy(alpha = 0.12f),
+            modifier = Modifier.size(30.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Close",
+                    tint = RhiviiColors.WarmIvory,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
+}
+
+@Composable
+private fun ProcessingContent(
+    transcript: String,
+    onCancel: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.widthIn(min = 270.dp, max = 340.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+            CircularProgressIndicator(
+                color = RhiviiColors.PrimaryOrange,
+                strokeWidth = 2.5.dp,
+                modifier = Modifier.size(24.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(
+                    text = "Understanding...",
+                    color = RhiviiColors.WarmIvory,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (transcript.isNotBlank()) {
+                    Text(
+                        text = "\"$transcript\"",
+                        color = RhiviiColors.WarmIvory.copy(alpha = 0.78f),
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Surface(
+            onClick = onCancel,
+            shape = CircleShape,
+            color = Color.White.copy(alpha = 0.12f),
+            modifier = Modifier.size(30.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Close, contentDescription = "Cancel", tint = RhiviiColors.WarmIvory, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecognizedCommandContent(
+    transcript: String,
+    preview: ExtractedReminderPreview?,
+    onConfirm: (String) -> Unit,
+    onCancel: () -> Unit,
+) {
+    var isEditing by remember(transcript) { mutableStateOf(false) }
+    var editableText by remember(transcript) { mutableStateOf(transcript) }
+
+    Column(
+        modifier = Modifier.widthIn(min = 280.dp, max = 340.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Image(
+                    painter = painterResource(id = R.drawable.rhivii_symbol_transparent_ivory_orange),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    contentScale = ContentScale.Fit,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (preview != null) "Reminder detected" else "Recognised command",
+                    color = Color(0xFFFFC188),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = "Cancel",
+                tint = RhiviiColors.WarmIvory.copy(alpha = 0.7f),
+                modifier = Modifier
+                    .size(18.dp)
+                    .clickable(onClick = onCancel),
+            )
+        }
+
+        if (isEditing) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color.White.copy(alpha = 0.1f),
+                border = BorderStroke(1.dp, RhiviiColors.PrimaryOrange),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                BasicTextField(
+                    value = editableText,
+                    onValueChange = { editableText = it },
+                    textStyle = TextStyle(color = RhiviiColors.WarmIvory, fontSize = 13.5.sp),
+                    cursorBrush = SolidColor(RhiviiColors.PrimaryOrange),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+        } else {
+            Text(
+                text = "\"$editableText\"",
+                color = RhiviiColors.WarmIvory,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            if (preview != null) {
+                Text(
+                    text = "${preview.title} · ${preview.dateLabel} · ${preview.timeLabel}",
+                    color = RhiviiColors.WarmIvory.copy(alpha = 0.72f),
+                    fontSize = 11.5.sp,
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = { isEditing = !isEditing },
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.height(34.dp),
+            ) {
+                Icon(Icons.Filled.Edit, contentDescription = null, tint = RhiviiColors.WarmIvory, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(if (isEditing) "Done" else "Edit", color = RhiviiColors.WarmIvory, fontSize = 12.sp)
+            }
+
+            Button(
+                onClick = { onConfirm(editableText) },
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(containerColor = RhiviiColors.PrimaryOrange),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                modifier = Modifier.weight(1f).height(34.dp),
+            ) {
+                Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Confirm", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpeakingResponseContent(
+    message: String,
+    pulse: Float,
+    onDismiss: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.widthIn(min = 270.dp, max = 340.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Box(
+            modifier = Modifier
+                .size((34 * pulse).dp.coerceIn(30.dp, 38.dp))
+                .clip(CircleShape)
+                .background(RhiviiColors.PrimaryOrange.copy(alpha = 0.22f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.VolumeUp,
+                contentDescription = "Speaking",
+                tint = RhiviiColors.PrimaryOrange,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = message,
+            color = RhiviiColors.WarmIvory,
+            fontSize = 13.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        Surface(
+            onClick = onDismiss,
+            shape = CircleShape,
+            color = Color.White.copy(alpha = 0.12f),
+            modifier = Modifier.size(30.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Close, contentDescription = "Dismiss", tint = RhiviiColors.WarmIvory, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ErrorContent(
+    error: String,
+    onRetry: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.widthIn(min = 270.dp, max = 340.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.WarningAmber,
+            contentDescription = null,
+            tint = RhiviiColors.PrimaryOrange,
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = error,
+            color = RhiviiColors.WarmIvory,
+            fontSize = 12.5.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        TextButton(onClick = onRetry, contentPadding = PaddingValues(horizontal = 8.dp)) {
+            Text("Retry", color = RhiviiColors.PrimaryOrange, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Surface(
+            onClick = onClose,
+            shape = CircleShape,
+            color = Color.White.copy(alpha = 0.12f),
+            modifier = Modifier.size(28.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Close, contentDescription = "Close", tint = RhiviiColors.WarmIvory, modifier = Modifier.size(15.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun OverlayPermissionExplanationDialog(
+    onDismiss: () -> Unit,
+    onGrantPermission: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = RhiviiColors.WarmIvory,
+        title = {
+            Text(
+                text = "Enable Floating Assistant",
+                fontFamily = RhiviiTypography.EditorialSerif,
+                fontWeight = FontWeight.Bold,
+                color = RhiviiColors.TextPrimary,
+            )
+        },
+        text = {
+            Text(
+                text = "Allow RHIVII to display its compact floating pill over your home screen and other apps so you can say \"Hey RHIVII\" or tap to create reminders anywhere.",
+                color = RhiviiColors.TextSecondary,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onGrantPermission,
+                colors = ButtonDefaults.buttonColors(containerColor = RhiviiColors.PrimaryOrange),
+            ) {
+                Text("Allow Over Apps", color = Color.White)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Not Now", color = RhiviiColors.TextSecondary)
+            }
+        },
+    )
 }

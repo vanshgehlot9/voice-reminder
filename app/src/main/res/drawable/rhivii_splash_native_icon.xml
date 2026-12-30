@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:drawable="@drawable/rhivii_symbol_transparent_charcoal_orange"
+        android:gravity="center"
+        android:width="96dp"
+        android:height="96dp" />
+</layer-list>

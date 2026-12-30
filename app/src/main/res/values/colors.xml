@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- RHIVII Universal Brand Identity Palette -->
+    <color name="rhivii_bg_ivory">#FFFFFF</color>
+    <color name="rhivii_primary_text">#252525</color>
+    <color name="rhivii_secondary_text">#6B6B6B</color>
+    <color name="rhivii_orange_accent">#C96A2E</color>
+    <color name="rhivii_surface">#FFFFFF</color>
+
+    <!-- Android Launcher Icon Background -->
+    <color name="ic_launcher_background">#151513</color>
+</resources>

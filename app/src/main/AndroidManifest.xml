@@ -44,11 +44,11 @@
     <application
         android:name=".VoiceReminderApp"
         android:allowBackup="true"
-        android:icon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:roundIcon="@drawable/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.VoiceReminder"
+        android:theme="@style/Theme.App.Starting"
         android:hardwareAccelerated="true"
         android:usesCleartextTraffic="true">
 
@@ -58,6 +58,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:theme="@style/Theme.App.Starting"
             android:windowSoftInputMode="adjustResize"
             android:screenOrientation="portrait">
             <intent-filter>
@@ -104,6 +105,11 @@
         <service
             android:name=".voice.WakeWordService"
             android:foregroundServiceType="microphone"
+            android:exported="false" />
+
+        <!-- System-Wide Floating Voice Assistant Overlay Service -->
+        <service
+            android:name=".voice.RhiviiOverlayService"
             android:exported="false" />
 
         <!-- TTS Reminder Speaker (speaks reminder aloud when alarm fires) -->

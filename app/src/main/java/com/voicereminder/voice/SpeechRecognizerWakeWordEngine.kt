@@ -92,9 +92,15 @@ class SpeechRecognizerWakeWordEngine(private val context: Context) : WakeWordEng
         }
 
         mute()
-        recognizer!!.startListening(intent)
-        Log.d(TAG, "startListening() called — armed watchdog")
-        armWatchdog()
+        try {
+            recognizer!!.startListening(intent)
+            Log.d(TAG, "startListening() called — armed watchdog")
+            armWatchdog()
+        } catch (e: Exception) {
+            Log.e(TAG, "startListening() failed", e)
+            unmute()
+            tearDownRecognizer()
+        }
     }
 
     private fun makeListener() = object : RecognitionListener {
@@ -121,8 +127,8 @@ class SpeechRecognizerWakeWordEngine(private val context: Context) : WakeWordEng
             val lower = text.lowercase()
             if (isWakeWord(lower)) {
                 // If it's ONLY a greeting/wake word, trigger immediately
-                val cleaned = lower.replace(Regex("(?i)^(hey voicereminder|hey voicebox|hey assistant|hey jarvis|hey siri|hey google|ok google|okay google|hey|hello|hi|ok voice|okay|voicebox|voice box|voice reminder|voicereminder|suno|batao)\\s*"), "").trim()
-                if (cleaned.isBlank() || cleaned in listOf("hello", "hey", "hi", "siri", "jarvis", "alexa", "ok", "okay", "suno", "batao")) {
+                val cleaned = lower.replace(Regex("(?i)^(hey rhivii|hey rhivi|rhivii|rhivi|hey voicereminder|hey voicebox|hey assistant|hey jarvis|hey siri|hey google|ok google|okay google|hey|hello|hi|ok voice|okay|voicebox|voice box|voice reminder|voicereminder|suno|batao)\\s*"), "").trim()
+                if (cleaned.isBlank() || cleaned in listOf("hello", "hey", "hi", "rhivii", "rhivi", "siri", "jarvis", "alexa", "ok", "okay", "suno", "batao")) {
                     Log.i(TAG, "⚡ Wake word only (partial): $text")
                     cancelWatchdog()
                     tearDownRecognizer()
@@ -170,6 +176,7 @@ class SpeechRecognizerWakeWordEngine(private val context: Context) : WakeWordEng
     private fun isWakeWord(text: String): Boolean {
         val t = text.lowercase()
         val triggers = listOf(
+            "hey rhivii", "hey rhivi", "rhivii", "rhivi",
             "hey", "hello", "hi", "siri", "jarvis", "alexa",
             "voicebox", "voice box", "voice reminder", "voicereminder",
             "ok voice", "ok google", "okay", "listen", "suno", "batao",

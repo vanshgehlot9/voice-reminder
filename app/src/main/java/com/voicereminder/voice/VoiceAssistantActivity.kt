@@ -73,7 +73,9 @@ class VoiceAssistantActivity : ComponentActivity() {
                     onCancel = {
                         sessionManager.cancel()
                         finish()
-                    }
+                    },
+                    onMicTap = { sessionManager.manualTrigger() },
+                    onConfirmCommand = { edited -> sessionManager.confirmRecognizedCommand(edited) },
                 )
             }
         }

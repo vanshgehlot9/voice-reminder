@@ -64,6 +64,7 @@ class VoiceSessionManager(
     // ── Wake-word loop ────────────────────────────────────────────────────────
 
     private fun startWakeWordLoop() {
+        if (!_uiState.value.isWakeWordEnabled) return
         val currentState = _uiState.value.state
         if (currentState != VoiceState.IDLE && currentState != VoiceState.ERROR) return
 
@@ -117,13 +118,13 @@ class VoiceSessionManager(
 
     private fun cleanWakeWord(transcript: String): String {
         return transcript
-            .replace(Regex("(?i)^(hey voicereminder|hey voicebox|hey assistant|hey jarvis|hey siri|hey google|ok google|okay google|hey|hello|hi|ok voice|okay|voicebox|voice box|voice reminder|voicereminder|suno|batao)\\s*"), "")
+            .replace(Regex("(?i)^(hey rhivii|hey rhivi|rhivii|rhivi|hey voicereminder|hey voicebox|hey assistant|hey jarvis|hey siri|hey google|ok google|okay google|hey|hello|hi|ok voice|okay|voicebox|voice box|voice reminder|voicereminder|suno|batao)\\s*"), "")
             .trim()
     }
 
     private fun isOnlyGreeting(text: String): Boolean {
         val t = text.lowercase().trim()
-        return t.isBlank() || t in listOf("hello", "hey", "hi", "siri", "jarvis", "alexa", "ok", "okay", "suno", "batao")
+        return t.isBlank() || t in listOf("hello", "hey", "hi", "rhivii", "rhivi", "siri", "jarvis", "alexa", "ok", "okay", "suno", "batao")
     }
 
     private fun launchAssistantOverlay() {
@@ -212,7 +213,7 @@ class VoiceSessionManager(
         destroyCommandRecognizer()
 
         val cleaned = transcript
-            .replace(Regex("(?i)^(hey voicereminder|hey voicebox|hey assistant|hey jarvis|hey siri|hey|hello|hi|ok google|okay|voicebox|voice box|voice reminder|voicereminder|suno|batao)\\s*"), "")
+            .replace(Regex("(?i)^(hey rhivii|hey rhivi|rhivii|rhivi|hey voicereminder|hey voicebox|hey assistant|hey jarvis|hey siri|hey|hello|hi|ok google|okay|voicebox|voice box|voice reminder|voicereminder|suno|batao)\\s*"), "")
             .trim()
 
         val finalCommand = if (cleaned.isNotBlank()) cleaned else transcript.trim()
@@ -222,8 +223,65 @@ class VoiceSessionManager(
             return
         }
 
-        _uiState.update { it.copy(state = VoiceState.PROCESSING_COMMAND, transcript = finalCommand) }
-        commandProcessor(finalCommand)
+        val preview = extractReminderPreview(finalCommand)
+        _uiState.update {
+            it.copy(
+                state = VoiceState.COMMAND_RECOGNIZED,
+                transcript = finalCommand,
+                reminderPreview = preview,
+            )
+        }
+    }
+
+    fun confirmRecognizedCommand(commandText: String = _uiState.value.transcript) {
+        val finalText = commandText.trim()
+        if (finalText.isBlank()) {
+            returnToIdle("Empty command")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                state = VoiceState.PROCESSING_COMMAND,
+                transcript = finalText,
+            )
+        }
+        commandProcessor(finalText)
+    }
+
+    fun setWakeWordEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(isWakeWordEnabled = enabled) }
+        if (enabled) {
+            startWakeWordLoop()
+        } else {
+            stopWakeWordLoop()
+            _uiState.update { it.copy(state = VoiceState.IDLE, transcript = "", error = null) }
+        }
+    }
+
+    private fun extractReminderPreview(command: String): ExtractedReminderPreview? {
+        val lower = command.lowercase()
+        if ("remind" !in lower && "alarm" !in lower && "schedule" !in lower && "wake" !in lower) {
+            return null
+        }
+        val dateLabel = when {
+            "tomorrow" in lower -> "Tomorrow"
+            "next week" in lower -> "Next Week"
+            else -> "Today"
+        }
+        val timeRegex = Regex("""(\d{1,2}(?::\d{2})?\s*(?:am|pm))""", RegexOption.IGNORE_CASE)
+        val timeLabel = timeRegex.find(command)?.value?.uppercase() ?: "Scheduled"
+        val title = command
+            .replace(Regex("""(?i)\b(remind me to|remind me|set a reminder to|set reminder for|set an alarm for)\b"""), "")
+            .replace(Regex("""(?i)\b(today|tomorrow|next week|at)\b"""), "")
+            .replace(timeRegex, "")
+            .trim()
+            .replaceFirstChar { it.uppercase() }
+            .ifBlank { command }
+        return ExtractedReminderPreview(
+            title = title,
+            dateLabel = dateLabel,
+            timeLabel = timeLabel,
+        )
     }
 
     fun completeCommand(result: VoiceCommandResult) {

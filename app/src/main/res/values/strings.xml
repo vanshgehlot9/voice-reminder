@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">VoiceReminder</string>
-    <string name="app_description">Set reminders with your voice</string>
+    <string name="app_name">RHIVII</string>
+    <string name="splash_tagline">Your Personal AI Companion</string>
+    <string name="app_description">Your Personal AI Companion</string>
 
     <!-- Accessibility -->
     <string name="mic_button_start">Start recording</string>
