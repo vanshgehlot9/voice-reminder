@@ -116,6 +116,7 @@ fun SettingsScreen(
     onOpenNotificationCentre: (() -> Unit)? = null,
     onOpenPrivacySecurity: (() -> Unit)? = null,
     onOpenAppSettings: (() -> Unit)? = null,
+    onSetWakeWordEnabled: (Boolean) -> Unit = {},
     onSignOut: () -> Unit = {},
     onBack: () -> Unit = {},
 ) {
@@ -767,11 +768,17 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Always-on wake word", fontWeight = FontWeight.SemiBold, color = RhiviiColors.TextPrimary)
-                        Text("Say 'Hey' or 'Hello' to activate RHIVII", fontSize = 12.5.sp, color = RhiviiColors.TextSecondary)
+                        Text("Say 'Hey RHIVII' to activate silently", fontSize = 12.5.sp, color = RhiviiColors.TextSecondary)
                     }
                     Switch(
                         checked = wakeWordEnabled,
-                        onCheckedChange = { wakeWordEnabled = it },
+                        onCheckedChange = { enabled ->
+                            wakeWordEnabled = enabled
+                            voicePrefs.edit().putBoolean("wake_word_enabled", enabled).apply()
+                            profileContext.getSharedPreferences("rhivii_voice_settings", android.content.Context.MODE_PRIVATE)
+                                .edit().putBoolean("wake_word_enabled", enabled).apply()
+                            onSetWakeWordEnabled(enabled)
+                        },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = RhiviiColors.PrimaryOrange,

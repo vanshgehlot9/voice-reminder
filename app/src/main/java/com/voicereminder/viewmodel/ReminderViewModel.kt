@@ -828,6 +828,23 @@ class ReminderViewModel(application: Application) : AndroidViewModel(application
             if (notify && scheduledAtMillis > System.currentTimeMillis()) {
                 AlarmScheduler.schedule(context, id, cleanTitle, triggerMillis)
             }
+            if (notifPrefs.getBoolean("master_enabled", true) && notifPrefs.getBoolean("reminders_enabled", true)) {
+                val whenLabel = java.text.SimpleDateFormat("EEE, d MMM · h:mm a", Locale.getDefault())
+                    .format(java.util.Date(scheduledAtMillis))
+                com.voicereminder.notification.NotificationCentreStore.record(
+                    context,
+                    com.voicereminder.notification.RhiviiNotificationRecord(
+                        id = "rem_$id",
+                        type = com.voicereminder.notification.NotificationCategory.REMINDER,
+                        title = "Reminder Scheduled",
+                        message = "$cleanTitle · $whenLabel",
+                        createdAtMs = System.currentTimeMillis(),
+                        isRead = false,
+                        relatedEntityType = "reminder",
+                        relatedEntityId = id,
+                    ),
+                )
+            }
         }
     }
 

@@ -294,7 +294,7 @@ fun DashboardScreen(
 
             Spacer(Modifier.height(14.dp))
 
-            val firstName = profileName.trim().substringBefore(" ").ifEmpty { "Vansh" }
+            val firstName = profileName.trim().substringBefore(" ").ifEmpty { "there" }
             Text(
                 text = "${timeGreetingPrefix()}, $firstName",
                 fontFamily = RhiviiTypography.EditorialSerif,
@@ -544,7 +544,11 @@ fun DashboardScreen(
                 border = BorderStroke(1.dp, BorderLight),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                if (todayItems.isEmpty()) {
+                val upcomingItems = remember(scheduledItems, todayItems) {
+                    val now = System.currentTimeMillis()
+                    scheduledItems.filter { !it.isCompleted && it.scheduledAt >= now }.take(3)
+                }
+                if (todayItems.isEmpty() && upcomingItems.isEmpty()) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -563,6 +567,44 @@ fun DashboardScreen(
                             color = BrandOrange,
                             modifier = Modifier.clickable { onNavigateToTasks() },
                         )
+                    }
+                } else if (todayItems.isEmpty()) {
+                    val fmt = remember { SimpleDateFormat("EEE, d MMM · h:mm a", Locale.getDefault()) }
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Upcoming",
+                            fontFamily = RhiviiTypography.UiSans,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = InkSecondary,
+                        )
+                        upcomingItems.forEach { item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenReminderDetail(item) }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = item.task,
+                                    fontFamily = RhiviiTypography.UiSans,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = InkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = fmt.format(Date(item.scheduledAt)),
+                                    fontFamily = RhiviiTypography.UiSans,
+                                    fontSize = 11.5.sp,
+                                    color = BrandOrange,
+                                )
+                            }
+                        }
                     }
                 } else {
                     Column(modifier = Modifier.padding(vertical = 6.dp)) {
@@ -990,7 +1032,7 @@ private fun timeGreetingPrefix(): String {
 
 private fun loadDashboardProfileName(context: Context): String {
     val prefs = context.getSharedPreferences("rhivii_profile_prefs", Context.MODE_PRIVATE)
-    return prefs.getString("full_name", null)?.takeIf { it.isNotBlank() } ?: "Vansh"
+    return prefs.getString("full_name", null)?.takeIf { it.isNotBlank() } ?: ""
 }
 
 private fun loadDashboardProfilePhoto(context: Context): String? {

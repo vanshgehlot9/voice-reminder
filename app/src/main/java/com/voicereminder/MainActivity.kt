@@ -98,6 +98,7 @@ private object Routes {
     const val SPLASH = "splash"
     const val ONBOARDING = "onboarding"
     const val LOGIN = "login"
+    const val REGISTER = "register"
     const val HOME = "home"
     const val CHARACTERS = "characters"
     const val CHARACTER_DETAILS = "character_details"
@@ -164,14 +165,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        com.voicereminder.voice.VoiceSessionManager.isAppInForeground = true
+        com.voicereminder.voice.VoiceSessionManager.instance?.onAppResumed()
+            ?: run { com.voicereminder.voice.VoiceSessionManager.isAppInForeground = true }
         com.voicereminder.voice.RhiviiOverlayService.stop(this)
     }
 
     override fun onPause() {
         super.onPause()
-        com.voicereminder.voice.VoiceSessionManager.isAppInForeground = false
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+        com.voicereminder.voice.VoiceSessionManager.instance?.onAppPaused()
+            ?: run { com.voicereminder.voice.VoiceSessionManager.isAppInForeground = false }
+        val wakeEnabled = getSharedPreferences(
+            com.voicereminder.voice.VoiceSessionManager.PREFS_VOICE,
+            MODE_PRIVATE,
+        ).getBoolean(com.voicereminder.voice.VoiceSessionManager.KEY_WAKE_WORD_ENABLED, false)
+        if (wakeEnabled &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
             com.voicereminder.voice.RhiviiOverlayService.start(this)
         }
     }
@@ -239,6 +248,7 @@ private fun VoiceReminderAppUI() {
         Routes.SPLASH,
         Routes.ONBOARDING,
         Routes.LOGIN,
+        Routes.REGISTER,
     )
 
     var favoriteCharacterIds by remember {
@@ -257,8 +267,13 @@ private fun VoiceReminderAppUI() {
 
     // Request permission after splash completes, and start engine if already granted
     var hasCheckedInitialPermission by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (com.voicereminder.network.RhiviiCloudSync.hasRealSession()) {
+            com.voicereminder.network.RhiviiCloudSync.syncAll(context)
+        }
+    }
     LaunchedEffect(currentRoute) {
-        if (!isSplash && currentRoute != Routes.ONBOARDING && currentRoute != Routes.LOGIN && !hasCheckedInitialPermission) {
+        if (!isSplash && currentRoute != Routes.ONBOARDING && currentRoute != Routes.LOGIN && currentRoute != Routes.REGISTER && !hasCheckedInitialPermission) {
             hasCheckedInitialPermission = true
             if (hasMicPermission) {
                 viewModel.onMicPermissionGranted()
@@ -324,7 +339,18 @@ private fun VoiceReminderAppUI() {
                         popUpTo(Routes.LOGIN) { inclusive = true }
                     }
                 },
-                onNavigateToRegister = { /* TODO: Register Screen */ }
+                onNavigateToRegister = { navController.navigate(Routes.REGISTER) }
+            )
+        }
+
+        composable(Routes.REGISTER) {
+            com.voicereminder.ui.RegisterScreen(
+                onRegisterSuccess = {
+                    navController.navigate(Routes.HOME) {
+                        popUpTo(Routes.LOGIN) { inclusive = true }
+                    }
+                },
+                onNavigateToLogin = { navController.popBackStack() },
             )
         }
 
@@ -1070,6 +1096,14 @@ private fun VoiceReminderAppUI() {
                 onOpenNotificationCentre = { navController.navigate(Routes.NOTIFICATION_CENTRE) },
                 onOpenPrivacySecurity = { navController.navigate(Routes.PRIVACY_SECURITY) },
                 onOpenAppSettings = { navController.navigate(Routes.APP_SETTINGS) },
+                onSetWakeWordEnabled = { enabled ->
+                    if (enabled && !hasMicPermission) {
+                        permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    } else if (enabled) {
+                        viewModel.onMicPermissionGranted()
+                    }
+                    viewModel.setWakeWordEnabled(enabled)
+                },
                 onSignOut = {
                     navController.navigate(Routes.LOGIN) {
                         popUpTo(Routes.HOME) { inclusive = true }
@@ -1097,7 +1131,16 @@ private fun VoiceReminderAppUI() {
                 voiceUiState = voiceUiState,
                 hasMicPermission = hasMicPermission,
                 hasOverlayPermission = hasOverlayPermission,
-                onSetWakeWordEnabled = { enabled -> viewModel.setWakeWordEnabled(enabled) },
+                onSetWakeWordEnabled = { enabled ->
+                    if (enabled && hasMicPermission) {
+                        viewModel.onMicPermissionGranted()
+                    }
+                    viewModel.setWakeWordEnabled(enabled)
+                },
+                onMicPermissionGranted = {
+                    hasMicPermission = true
+                    viewModel.onMicPermissionGranted()
+                },
                 onClearVoiceHistory = { viewModel.clearConversation(activeCompanion.key) },
                 onBack = { navController.popBackStack() },
             )
@@ -1293,26 +1336,6 @@ private fun VoiceReminderAppUI() {
                 onBack = { navController.popBackStack() },
             )
         }
-
-        composable(Routes.NEW_REMINDER) {
-            NewReminderScreen(
-                uiState = uiState,
-                onBack = { navController.popBackStack() },
-                onCreateReminder = { title, desc, millis, repeat, notify, priority ->
-                    viewModel.createManualReminder(title, desc, millis, repeat, notify, priority)
-                },
-                onStartRecording = {
-                    if (hasMicPermission) {
-                        viewModel.startRecording()
-                    } else {
-                        permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    }
-                },
-                onStopRecording = { viewModel.stopRecordingAndProcess() },
-                onCancelRecording = { viewModel.cancelRecording() },
-                onDismissVoiceState = { viewModel.dismissState() },
-            )
-        }
     }
 
         if (showBottomBar && currentRoute != Routes.HISTORY) {
@@ -1361,6 +1384,8 @@ private fun VoiceReminderAppUI() {
                     }
                 },
                 onConfirmCommand = { edited -> viewModel.confirmVoiceCommand(edited) },
+                bottomPadding = if (showBottomBar && currentRoute != Routes.HISTORY) 74.dp else 18.dp,
+                applySystemBarPadding = false,
             )
         }
     }

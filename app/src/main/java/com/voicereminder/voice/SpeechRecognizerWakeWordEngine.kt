@@ -126,9 +126,11 @@ class SpeechRecognizerWakeWordEngine(private val context: Context) : WakeWordEng
             Log.d(TAG, "Partial: $text")
             val lower = text.lowercase()
             if (isWakeWord(lower)) {
-                // If it's ONLY a greeting/wake word, trigger immediately
-                val cleaned = lower.replace(Regex("(?i)^(hey rhivii|hey rhivi|rhivii|rhivi|hey voicereminder|hey voicebox|hey assistant|hey jarvis|hey siri|hey google|ok google|okay google|hey|hello|hi|ok voice|okay|voicebox|voice box|voice reminder|voicereminder|suno|batao)\\s*"), "").trim()
-                if (cleaned.isBlank() || cleaned in listOf("hello", "hey", "hi", "rhivii", "rhivi", "siri", "jarvis", "alexa", "ok", "okay", "suno", "batao")) {
+                val cleaned = lower.replace(
+                    Regex("(?i)^(hey rhivii|hey rhivi|ok rhivii|ok rhivi|okay rhivii|rhivii|rhivi)\\s*"),
+                    "",
+                ).trim()
+                if (cleaned.isBlank() || cleaned in listOf("rhivii", "rhivi")) {
                     Log.i(TAG, "⚡ Wake word only (partial): $text")
                     cancelWatchdog()
                     tearDownRecognizer()
@@ -147,7 +149,7 @@ class SpeechRecognizerWakeWordEngine(private val context: Context) : WakeWordEng
                 tearDownRecognizer()
                 onWakeWordDetectedCallback?.invoke(matching)
             } else {
-                restartCycle(150L)  // loop immediately
+                restartCycle(1500L)  // silent backoff — never spam beep every second
             }
         }
 
@@ -157,11 +159,11 @@ class SpeechRecognizerWakeWordEngine(private val context: Context) : WakeWordEng
             Log.w(TAG, "onError: $name ($error)")
             val delay = when (error) {
                 SpeechRecognizer.ERROR_NO_MATCH,
-                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 100L
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 800L
-                SpeechRecognizer.ERROR_SERVER         -> 2000L
-                SpeechRecognizer.ERROR_CLIENT         -> 600L
-                else -> 500L
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 1500L
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 2000L
+                SpeechRecognizer.ERROR_SERVER         -> 3000L
+                SpeechRecognizer.ERROR_CLIENT         -> 1500L
+                else -> 1500L
             }
             restartCycle(delay)
         }
@@ -176,11 +178,9 @@ class SpeechRecognizerWakeWordEngine(private val context: Context) : WakeWordEng
     private fun isWakeWord(text: String): Boolean {
         val t = text.lowercase()
         val triggers = listOf(
-            "hey rhivii", "hey rhivi", "rhivii", "rhivi",
-            "hey", "hello", "hi", "siri", "jarvis", "alexa",
-            "voicebox", "voice box", "voice reminder", "voicereminder",
-            "ok voice", "ok google", "okay", "listen", "suno", "batao",
-            "remind", "reminder", "set a reminder", "yaad dilao", "yaad dilana", "alarm", "schedule"
+            "hey rhivii", "hey rhivi",
+            "ok rhivii", "ok rhivi", "okay rhivii",
+            "rhivii", "rhivi",
         )
         return triggers.any { t.contains(it) }
     }
@@ -203,12 +203,19 @@ class SpeechRecognizerWakeWordEngine(private val context: Context) : WakeWordEng
 
     private fun cancelWatchdog() = mainHandler.removeCallbacks(watchdogRunnable)
 
+    @Volatile private var didMuteMusic = false
+
     private fun mute() {
         try {
             mainHandler.removeCallbacks(safeUnmuteRunnable)
             audioManager.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
-            audioManager.adjustStreamVolume(AudioManager.STREAM_RING,   AudioManager.ADJUST_MUTE, 0)
-            mainHandler.postDelayed(safeUnmuteRunnable, 700L)
+            audioManager.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
+            audioManager.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_MUTE, 0)
+            if (!audioManager.isMusicActive) {
+                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+                didMuteMusic = true
+            }
+            mainHandler.postDelayed(safeUnmuteRunnable, 950L)
         } catch (_: Exception) {}
     }
 
@@ -216,7 +223,12 @@ class SpeechRecognizerWakeWordEngine(private val context: Context) : WakeWordEng
         try {
             mainHandler.removeCallbacks(safeUnmuteRunnable)
             audioManager.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_UNMUTE, 0)
-            audioManager.adjustStreamVolume(AudioManager.STREAM_RING,   AudioManager.ADJUST_UNMUTE, 0)
+            audioManager.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0)
+            audioManager.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_UNMUTE, 0)
+            if (didMuteMusic) {
+                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+                didMuteMusic = false
+            }
         } catch (_: Exception) {}
     }
 

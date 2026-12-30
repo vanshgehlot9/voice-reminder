@@ -91,7 +91,8 @@ import androidx.core.content.ContextCompat
 import com.voicereminder.R
 import com.voicereminder.ui.theme.RhiviiColors
 import com.voicereminder.ui.theme.RhiviiTypography
-import com.voicereminder.voice.SpeechRecognizerWakeWordEngine
+import com.voicereminder.voice.SherpaOnnxWakeWordEngine
+import com.voicereminder.voice.VoiceSessionManager
 import com.voicereminder.voice.VoiceState
 import com.voicereminder.voice.VoiceUiState
 import java.util.Locale
@@ -124,11 +125,13 @@ fun VoiceWakeWordSettingsScreen(
     hasMicPermission: Boolean,
     hasOverlayPermission: Boolean,
     onSetWakeWordEnabled: (Boolean) -> Unit,
+    onMicPermissionGranted: () -> Unit = {},
     onClearVoiceHistory: () -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
     val voicePrefs = remember { context.getSharedPreferences("rhivii_voice_settings", Context.MODE_PRIVATE) }
+    val canonicalWakePrefs = remember { context.getSharedPreferences(VoiceSessionManager.PREFS_VOICE, Context.MODE_PRIVATE) }
     val charPrefs = remember { context.getSharedPreferences("rhivii_character_prefs", Context.MODE_PRIVATE) }
 
     var selectedVoiceId by rememberSaveable {
@@ -142,10 +145,15 @@ fun VoiceWakeWordSettingsScreen(
     }
 
     var wakeWordEnabled by rememberSaveable {
-        mutableStateOf(voicePrefs.getBoolean("wake_word_enabled", voiceUiState.isWakeWordEnabled))
+        val initial = if (canonicalWakePrefs.contains("wake_word_enabled")) {
+            canonicalWakePrefs.getBoolean("wake_word_enabled", false)
+        } else {
+            voicePrefs.getBoolean("wake_word_enabled", voiceUiState.isWakeWordEnabled)
+        }
+        mutableStateOf(initial)
     }
     var selectedWakeWord by rememberSaveable {
-        mutableStateOf(voicePrefs.getString("wake_word", "RHIVII") ?: "RHIVII")
+        mutableStateOf(voicePrefs.getString("wake_word", "Hey RHIVII") ?: "Hey RHIVII")
     }
     var listeningMode by rememberSaveable {
         val saved = voicePrefs.getString("listening_mode", ListeningModeOption.APP_ACTIVE.id)
@@ -175,6 +183,14 @@ fun VoiceWakeWordSettingsScreen(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         micGranted = granted
+        if (granted) {
+            onMicPermissionGranted()
+            if (wakeWordEnabled && listeningMode != ListeningModeOption.MANUAL) {
+                canonicalWakePrefs.edit().putBoolean("wake_word_enabled", true).apply()
+                voicePrefs.edit().putBoolean("wake_word_enabled", true).apply()
+                onSetWakeWordEnabled(true)
+            }
+        }
     }
 
     var playingVoiceId by remember { mutableStateOf<String?>(null) }
@@ -183,7 +199,7 @@ fun VoiceWakeWordSettingsScreen(
 
     var isTestingWakeWord by remember { mutableStateOf(false) }
     var wakeWordTestResult by remember { mutableStateOf<String?>(null) }
-    var testEngine by remember { mutableStateOf<SpeechRecognizerWakeWordEngine?>(null) }
+    var testEngine by remember { mutableStateOf<SherpaOnnxWakeWordEngine?>(null) }
 
     var showPrivacyScreen by remember { mutableStateOf(false) }
     var showPrivacyPolicyDialog by remember { mutableStateOf(false) }
@@ -213,6 +229,7 @@ fun VoiceWakeWordSettingsScreen(
             testEngine?.stop()
             testEngine?.destroy()
             testEngine = null
+            VoiceSessionManager.instance?.resumeAfterTest()
         }
     }
 
@@ -237,7 +254,7 @@ fun VoiceWakeWordSettingsScreen(
         }
         playingVoiceId = profile.id
         engine.speak(
-            "Hi Vansh, I'm ${profile.name}. Ready to help you stay organized.",
+            "Hi, I'm ${profile.name}. Ready to help you stay organized.",
             TextToSpeech.QUEUE_FLUSH,
             params,
             "preview_${profile.id}",
@@ -411,12 +428,18 @@ fun VoiceWakeWordSettingsScreen(
                     Text(
                         text = when {
                             !micGranted -> "Microphone permission required"
-                            isWakeLoopActive -> "Active · Listening for '$selectedWakeWord'"
+                            !voiceUiState.error.isNullOrBlank() -> voiceUiState.error
+                            isWakeLoopActive -> "Active · Listening silently for '$selectedWakeWord'"
+                            wakeWordEnabled && listeningMode == ListeningModeOption.MANUAL -> "Paused (Manual Only mode)"
                             wakeWordEnabled -> "Enabled (${listeningMode.title})"
                             else -> "Disabled"
                         },
                         fontSize = 12.sp,
-                        color = if (isWakeLoopActive) Color(0xFF2E9E5B) else RhiviiColors.TextSecondary,
+                        color = when {
+                            !voiceUiState.error.isNullOrBlank() -> Color(0xFFD93025)
+                            isWakeLoopActive -> Color(0xFF2E9E5B)
+                            else -> RhiviiColors.TextSecondary
+                        },
                     )
                 }
                 Switch(
@@ -425,9 +448,17 @@ fun VoiceWakeWordSettingsScreen(
                         if (enabled && !micGranted) {
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
+                        if (enabled && listeningMode == ListeningModeOption.MANUAL) {
+                            listeningMode = ListeningModeOption.APP_ACTIVE
+                            voicePrefs.edit().putString("listening_mode", ListeningModeOption.APP_ACTIVE.id).apply()
+                        }
                         wakeWordEnabled = enabled
+                        canonicalWakePrefs.edit().putBoolean("wake_word_enabled", enabled).apply()
                         voicePrefs.edit().putBoolean("wake_word_enabled", enabled).apply()
-                        onSetWakeWordEnabled(enabled && listeningMode != ListeningModeOption.MANUAL)
+                        if (enabled && micGranted) {
+                            onMicPermissionGranted()
+                        }
+                        onSetWakeWordEnabled(enabled)
                     },
                     colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = RhiviiColors.PrimaryOrange),
                 )
@@ -473,18 +504,22 @@ fun VoiceWakeWordSettingsScreen(
                         testEngine = null
                         isTestingWakeWord = false
                         wakeWordTestResult = "Wake-word test stopped."
+                        VoiceSessionManager.instance?.resumeAfterTest()
                     } else {
                         isTestingWakeWord = true
-                        wakeWordTestResult = "Listening — say \"$selectedWakeWord\"..."
-                        val engine = SpeechRecognizerWakeWordEngine(context.applicationContext)
+                        wakeWordTestResult = "Listening offline (silent) — say \"$selectedWakeWord\"..."
+                        VoiceSessionManager.instance?.pauseForTest()
+                        val engine = SherpaOnnxWakeWordEngine(context.applicationContext)
                         testEngine = engine
                         engine.start(
                             onWakeWordDetected = { transcript ->
                                 isTestingWakeWord = false
-                                wakeWordTestResult = "Test succeeded! Detected: \"${transcript ?: selectedWakeWord}\""
+                                val label = transcript?.removePrefix("@")?.replace("_", " ") ?: selectedWakeWord
+                                wakeWordTestResult = "Test succeeded! Detected offline: \"$label\""
                                 engine.stop()
                                 engine.destroy()
                                 testEngine = null
+                                VoiceSessionManager.instance?.resumeAfterTest()
                             },
                             onError = { err ->
                                 isTestingWakeWord = false
@@ -492,6 +527,7 @@ fun VoiceWakeWordSettingsScreen(
                                 engine.stop()
                                 engine.destroy()
                                 testEngine = null
+                                VoiceSessionManager.instance?.resumeAfterTest()
                             },
                         )
                     }
@@ -536,13 +572,18 @@ fun VoiceWakeWordSettingsScreen(
                 } else {
                     mode.subtitle
                 }
-                Surface(
-                    onClick = {
-                        listeningMode = mode
-                        voicePrefs.edit().putString("listening_mode", mode.id).apply()
-                        val shouldEnable = wakeWordEnabled && mode != ListeningModeOption.MANUAL
-                        onSetWakeWordEnabled(shouldEnable)
-                    },
+                        Surface(
+                            onClick = {
+                                listeningMode = mode
+                                voicePrefs.edit().putString("listening_mode", mode.id).apply()
+                                val shouldEnable = wakeWordEnabled && mode != ListeningModeOption.MANUAL
+                                canonicalWakePrefs.edit().putBoolean("wake_word_enabled", wakeWordEnabled).apply()
+                                voicePrefs.edit().putBoolean("wake_word_enabled", wakeWordEnabled).apply()
+                                if (shouldEnable && micGranted) {
+                                    onMicPermissionGranted()
+                                }
+                                onSetWakeWordEnabled(shouldEnable)
+                            },
                     shape = RoundedCornerShape(14.dp),
                     color = if (active) RhiviiColors.SecondaryCream.copy(alpha = 0.7f) else RhiviiColors.WarmIvory,
                     border = BorderStroke(1.dp, if (active) RhiviiColors.PrimaryOrange else RhiviiColors.BorderSubtle),
@@ -564,6 +605,46 @@ fun VoiceWakeWordSettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(mode.title, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = RhiviiColors.DeepCharcoal)
                             Text(alwaysOnNote, fontSize = 11.5.sp, color = RhiviiColors.TextSecondary, lineHeight = 16.sp)
+                        }
+                    }
+                }
+            }
+            if (!hasOverlayPermission) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = RhiviiColors.SecondaryCream.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, RhiviiColors.PrimaryOrange.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Floating Pill Over Other Apps",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = RhiviiColors.DeepCharcoal,
+                            )
+                            Text(
+                                "Grant 'Display over other apps' to show the wake-up floater outside RHIVII.",
+                                fontSize = 11.5.sp,
+                                color = RhiviiColors.TextSecondary,
+                            )
+                        }
+                        TextButton(onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:${context.packageName}"),
+                                    ),
+                                )
+                            }
+                        }) {
+                            Text("Allow", color = RhiviiColors.PrimaryOrange, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -704,7 +785,7 @@ fun VoiceWakeWordSettingsScreen(
 
                     VoiceSectionCard(title = "Data & Storage", icon = Icons.Outlined.PrivacyTip) {
                         Text(
-                            text = "Wake-word detection runs on-device via Android SpeechRecognizer. Raw microphone audio is not stored on this device.",
+                            text = "Wake-word detection runs 100% offline on-device via Sherpa-ONNX. Raw microphone audio is never stored or uploaded.",
                             fontSize = 13.sp,
                             lineHeight = 19.sp,
                             color = RhiviiColors.TextSecondary,

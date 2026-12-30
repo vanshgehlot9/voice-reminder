@@ -1,9 +1,25 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
 }
+
+val localProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+fun envOrLocal(key: String, fallback: String = ""): String =
+    (System.getenv(key) ?: localProps.getProperty(key) ?: fallback).trim()
+
+val rhiviiBaseUrl = envOrLocal("RHIVII_BASE_URL")
+val supabaseUrl = envOrLocal("SUPABASE_URL")
+val supabaseAnonKey = envOrLocal("SUPABASE_ANON_KEY")
 
 android {
     namespace = "com.voicereminder"
@@ -18,8 +34,10 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        // Production Cloud Backend on Render
-        buildConfigField("String", "BASE_URL", "\"https://voice-reminder.onrender.com/\"")
+        // Loaded strictly from local.properties / environment variables (no hardcoded URLs or keys in code)
+        buildConfigField("String", "BASE_URL", "\"$rhiviiBaseUrl\"")
+        buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
+        buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
 
         // Increase timeout for slow networks (2G/3G on low-end devices)
         buildConfigField("Long", "NETWORK_TIMEOUT_SECONDS", "120L")
@@ -36,7 +54,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            buildConfigField("String", "BASE_URL", "\"https://voice-reminder.onrender.com/\"")
+            buildConfigField("String", "BASE_URL", "\"$rhiviiBaseUrl\"")
+            buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
+            buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
             buildConfigField("Long", "NETWORK_TIMEOUT_SECONDS", "120L")
         }
     }
@@ -53,6 +73,11 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    // Keep ONNX model assets uncompressed so AssetManager loads them cleanly & fast
+    androidResources {
+        noCompress += listOf("onnx")
     }
 
     // Reduce APK size — important for low-end device storage
@@ -73,6 +98,9 @@ android {
 }
 
 dependencies {
+    // Offline zero-beep wake-word engine (100% free & open-source Sherpa-ONNX)
+    implementation(files("libs/sherpa-onnx-2.0.4.aar"))
+
     // AndroidX Core & Splash Screen
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.core.splashscreen)

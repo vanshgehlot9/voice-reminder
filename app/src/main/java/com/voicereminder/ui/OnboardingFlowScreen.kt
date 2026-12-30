@@ -78,7 +78,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -92,7 +92,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.voicereminder.R
-import com.voicereminder.network.VoiceboxApiClient
+import com.voicereminder.network.AuthManager
+import com.voicereminder.network.RhiviiCloudSync
+import com.voicereminder.network.SupabaseAuthClient
 import com.voicereminder.ui.components.RhiviiHeroMascotIllustration
 import com.voicereminder.ui.theme.RhiviiTypography
 import kotlinx.coroutines.Dispatchers
@@ -506,30 +508,29 @@ fun OnboardingFlowScreen(
                                     isLoading = true
                                     authError = null
                                     scope.launch {
-                                        val res = withContext(Dispatchers.IO) {
-                                            runCatching {
-                                                if (isRegister) {
-                                                    VoiceboxApiClient.get().register(
-                                                        mapOf("name" to name.trim(), "email" to cleanEmail, "password" to password),
-                                                    )
-                                                } else {
-                                                    VoiceboxApiClient.get().login(cleanEmail, password)
-                                                }
-                                            }
+                                        val authResult = if (isRegister) {
+                                            SupabaseAuthClient.signUp(name.trim(), cleanEmail, password)
+                                        } else {
+                                            SupabaseAuthClient.signIn(cleanEmail, password)
                                         }
-                                        isLoading = false
-                                        res.onSuccess { r ->
-                                            if (r.isSuccessful) {
-                                                val ed = context.getSharedPreferences("rhivii_profile_prefs", Context.MODE_PRIVATE).edit()
-                                                ed.putString("email", cleanEmail)
-                                                if (name.isNotBlank()) ed.putString("full_name", name.trim())
-                                                ed.apply()
+                                        if (authResult.success) {
+                                            val ed = context.getSharedPreferences("rhivii_profile_prefs", Context.MODE_PRIVATE).edit()
+                                            ed.putString("email", authResult.email ?: cleanEmail)
+                                            val resolvedName = authResult.fullName ?: name.trim()
+                                            if (resolvedName.isNotBlank()) ed.putString("full_name", resolvedName)
+                                            ed.apply()
+                                            if (!authResult.accessToken.isNullOrBlank()) {
+                                                AuthManager.accessToken = authResult.accessToken
+                                                runCatching { RhiviiCloudSync.syncAll(context) }
+                                                isLoading = false
                                                 currentStep = OnboardingStep.PERMISSIONS
                                             } else {
-                                                authError = "Authentication failed (HTTP ${r.code()})."
+                                                isLoading = false
+                                                authError = "Account created! Please confirm your email from your inbox, then sign in."
                                             }
-                                        }.onFailure {
-                                            authError = "Server unreachable right now. You can continue as a guest."
+                                        } else {
+                                            isLoading = false
+                                            authError = authResult.errorMessage ?: "Authentication failed. Please try again."
                                         }
                                     }
                                 },

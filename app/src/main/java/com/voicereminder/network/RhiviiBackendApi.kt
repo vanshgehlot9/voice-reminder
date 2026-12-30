@@ -177,6 +177,9 @@ interface RhiviiBackendApi {
     @GET("api/v1/search")
     suspend fun search(@Query("q") query: String): Response<Map<String, Any?>>
 
+    @GET("health")
+    suspend fun healthCheck(): Response<HealthResponse>
+
     @GET("api/v1/notifications")
     suspend fun getNotifications(): Response<Map<String, Any?>>
 

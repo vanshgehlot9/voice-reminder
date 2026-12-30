@@ -82,7 +82,8 @@ private val PillSubtleGlow = Color(0x4DF47716)
 
 /**
  * In-app draggable floating voice assistant overlay.
- * Only renders when voice interaction is active (idle standby stays unobtrusive or in the system overlay).
+ * Renders the compact standby pill when wake-word listening is actively running,
+ * and expands into the full interactive pill during listening, processing, speaking, or errors.
  */
 @Composable
 fun VoiceActivationOverlay(
@@ -90,8 +91,11 @@ fun VoiceActivationOverlay(
     onCancel: () -> Unit,
     onMicTap: () -> Unit = {},
     onConfirmCommand: (String) -> Unit = {},
+    bottomPadding: androidx.compose.ui.unit.Dp = 18.dp,
+    applySystemBarPadding: Boolean = true,
 ) {
-    if (uiState.state == VoiceState.IDLE || uiState.state == VoiceState.LISTENING_FOR_WAKE_WORD) {
+    val showStandbyPill = uiState.isWakeWordEnabled && uiState.state == VoiceState.LISTENING_FOR_WAKE_WORD
+    if (uiState.state == VoiceState.IDLE || (uiState.state == VoiceState.LISTENING_FOR_WAKE_WORD && !showStandbyPill)) {
         return
     }
 
@@ -101,10 +105,14 @@ fun VoiceActivationOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .displayCutoutPadding()
-            .padding(horizontal = 14.dp, vertical = 18.dp),
+            .then(
+                if (applySystemBarPadding) {
+                    Modifier.statusBarsPadding().navigationBarsPadding().displayCutoutPadding()
+                } else {
+                    Modifier
+                }
+            )
+            .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = bottomPadding),
         contentAlignment = Alignment.BottomCenter,
     ) {
         Box(
@@ -203,7 +211,9 @@ fun RhiviiFloatingAssistantPill(
                 VoiceState.LISTENING_FOR_WAKE_WORD -> {
                     IdleStandbyContent(
                         pulse = pulse,
+                        wakePhrase = uiState.wakePhrase,
                         isWakeWordEnabled = uiState.isWakeWordEnabled,
+                        isListening = uiState.state == VoiceState.LISTENING_FOR_WAKE_WORD,
                         onMicTap = onMicTap,
                     )
                 }
@@ -259,7 +269,9 @@ fun RhiviiFloatingAssistantPill(
 @Composable
 private fun IdleStandbyContent(
     pulse: Float,
+    wakePhrase: String,
     isWakeWordEnabled: Boolean,
+    isListening: Boolean,
     onMicTap: () -> Unit,
 ) {
     Row(
@@ -270,21 +282,21 @@ private fun IdleStandbyContent(
         Image(
             painter = painterResource(id = R.drawable.rhivii_symbol_transparent_ivory_orange),
             contentDescription = "RHIVII",
-            modifier = Modifier.size(26.dp),
+            modifier = Modifier.size(24.dp),
             contentScale = ContentScale.Fit,
         )
 
         Column {
             Text(
-                text = "Hey RHIVII",
+                text = if (isListening) "Listening · $wakePhrase" else "Hey RHIVII",
                 color = RhiviiColors.WarmIvory,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = if (isWakeWordEnabled) "Tap or say the wake word" else "Tap mic to speak",
+                text = if (isListening) "Silent wake word active · tap to speak" else if (isWakeWordEnabled) "Tap or say the wake word" else "Tap mic to speak",
                 color = RhiviiColors.WarmIvory.copy(alpha = 0.72f),
-                fontSize = 11.sp,
+                fontSize = 10.5.sp,
             )
         }
 

@@ -122,7 +122,7 @@ interface VoiceboxApi {
         @Body request: MobileTextCommandRequest
     ): Response<MobileCommandResponse>
 
-    @GET("api/mobile/health")
+    @GET("health")
     suspend fun healthCheck(): Response<HealthResponse>
 
     /** Login — uses OAuth2 form encoding (username/password fields). */

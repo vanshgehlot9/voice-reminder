@@ -418,23 +418,80 @@ fun RemindersScreen(
                 Spacer(Modifier.height(10.dp))
 
                 // ── 3. Daily Reminder Timeline ──────────────────────────────────
+                val upcomingOtherDays = remember(allScheduled, selectedDayKey) {
+                    allScheduled
+                        .filter { !it.isCompleted && reminderDayKey(it.scheduledAt) != selectedDayKey }
+                        .sortedBy { it.scheduledAt }
+                }
                 if (dayReminders.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 20.dp),
-                        contentAlignment = Alignment.Center,
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 104.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        EmptyStateView(
-                            icon = Icons.Outlined.NotificationsActive,
-                            title = "No reminders for this day",
-                            description = "Tap the microphone to add a reminder by voice, or + to schedule manually.",
-                            primaryActionLabel = "Voice Reminder",
-                            onPrimaryAction = { showVoicePanel = true },
-                            secondaryActionLabel = "Add Manually",
-                            onSecondaryAction = { onOpenNewReminder?.invoke() },
-                            compact = true,
-                        )
+                        item {
+                            EmptyStateView(
+                                icon = Icons.Outlined.NotificationsActive,
+                                title = "No reminders for this day",
+                                description = "Tap the microphone to add a reminder by voice, or + to schedule manually.",
+                                primaryActionLabel = "Voice Reminder",
+                                onPrimaryAction = { showVoicePanel = true },
+                                secondaryActionLabel = "Add Manually",
+                                onSecondaryAction = { onOpenNewReminder?.invoke() },
+                                compact = true,
+                            )
+                        }
+                        if (upcomingOtherDays.isNotEmpty()) {
+                            item {
+                                Text(
+                                    text = "Upcoming Reminders (${upcomingOtherDays.size})",
+                                    fontFamily = RhiviiTypography.EditorialSerif,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 16.sp,
+                                    color = CalTextPrimary,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                )
+                            }
+                            itemsIndexed(upcomingOtherDays.take(10), key = { _, item -> "up_${item.id}" }) { _, item ->
+                                val dateFmt = remember { SimpleDateFormat("EEE, d MMM · h:mm a", Locale.getDefault()) }
+                                Surface(
+                                    onClick = {
+                                        selectedDayKey = reminderDayKey(item.scheduledAt)
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = CalCardWhite,
+                                    border = BorderStroke(1.dp, CalBorder),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = item.task,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 14.sp,
+                                                color = CalTextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = dateFmt.format(Date(item.scheduledAt)),
+                                                fontSize = 12.sp,
+                                                color = CalOrange,
+                                            )
+                                        }
+                                        Icon(
+                                            Icons.Filled.ChevronRight,
+                                            contentDescription = "Jump to date",
+                                            tint = CalTextSecondary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 } else {
                     LazyColumn(

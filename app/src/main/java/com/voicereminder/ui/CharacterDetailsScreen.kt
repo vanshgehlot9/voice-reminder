@@ -50,7 +50,7 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Eco
-import androidx.compose.material.icons.outlined.EventNote
+import androidx.compose.material.icons.automirrored.outlined.EventNote
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Lock
@@ -383,7 +383,7 @@ fun CharacterDetailsScreen(
                 if (match != null) {
                     runCatching { engine.voice = match }
                 }
-                val sample = "Hi Vansh, I'm ${character.name}. ${character.tagline.replace("\n", " ")}."
+                val sample = "Hi, I'm ${character.name}. ${character.tagline.replace("\n", " ")}."
                 val params = Bundle().apply {
                     putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, android.media.AudioManager.STREAM_MUSIC)
                 }
@@ -901,7 +901,7 @@ fun CharacterDetailsScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 QuickActionTile(
-                    icon = Icons.Outlined.EventNote,
+                    icon = Icons.AutoMirrored.Outlined.EventNote,
                     label = "Set a\nReminder",
                     onClick = onNavigateToReminders,
                     modifier = Modifier.weight(1f),

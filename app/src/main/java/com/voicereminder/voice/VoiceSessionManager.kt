@@ -1,13 +1,16 @@
 package com.voicereminder.voice
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -21,13 +24,11 @@ import kotlinx.coroutines.launch
 /**
  * Central voice state machine.
  *
- * Architecture (fixed):
- *  - The wake-word SpeechRecognizer runs HERE, in the app process (not a Service).
- *    Running it inside a Service causes silent failures on Android 10+ Samsung devices.
- *  - WakeWordService is kept alive only to show the foreground notification and
- *    declare microphone use to the OS (required for Android 14+).
- *  - Command SpeechRecognizer also runs here, with a 1.5 s gap after stopping the
- *    wake-word loop so the mic hardware fully releases.
+ * Architecture:
+ *  - Offline, zero-beep Sherpa-ONNX wake-word engine runs HERE via raw AudioRecord.
+ *  - WakeWordService provides the foreground notification + microphone FGS declaration
+ *    required on Android 14+ when wake word is enabled.
+ *  - Command SpeechRecognizer runs only AFTER the wake word triggers or the user taps the mic.
  */
 class VoiceSessionManager(
     private val context: Context,
@@ -37,15 +38,34 @@ class VoiceSessionManager(
     private val TAG = "VoiceSessionManager"
 
     companion object {
+        const val PREFS_VOICE = "rhivii_voice_prefs"
+        const val PREFS_VOICE_SETTINGS = "rhivii_voice_settings"
+        const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
+        const val KEY_LISTENING_MODE = "listening_mode"
+        const val KEY_WAKE_WORD = "wake_word"
+
+        const val MODE_ALWAYS_ON = "always_on"
+        const val MODE_APP_ACTIVE = "app_active"
+        const val MODE_MANUAL = "manual"
+
         @Volatile var instance: VoiceSessionManager? = null
-        @Volatile var isAppInForeground: Boolean = false
+        @Volatile var isAppInForeground: Boolean = true
     }
 
-    private val _uiState = MutableStateFlow(VoiceUiState())
+    private val voicePrefs = context.getSharedPreferences(PREFS_VOICE, Context.MODE_PRIVATE)
+    private val settingsPrefs = context.getSharedPreferences(PREFS_VOICE_SETTINGS, Context.MODE_PRIVATE)
+
+    private val _uiState = MutableStateFlow(
+        VoiceUiState(
+            isWakeWordEnabled = readWakeWordEnabled(),
+            wakePhrase = settingsPrefs.getString(KEY_WAKE_WORD, "Hey RHIVII") ?: "Hey RHIVII",
+        ),
+    )
     val uiState: StateFlow<VoiceUiState> = _uiState.asStateFlow()
 
-    // ── Wake-word engine (runs in this process) ──────────────────────────────
-    private var wakeWordEngine: SpeechRecognizerWakeWordEngine? = null
+    // ── Offline zero-beep wake-word engine (Sherpa-ONNX) ──────────────────────
+    private var wakeWordEngine: WakeWordEngine? = null
+    @Volatile private var pausedForTest: Boolean = false
 
     // ── Command recognizer ────────────────────────────────────────────────────
     private var commandRecognizer: SpeechRecognizer? = null
@@ -55,28 +75,154 @@ class VoiceSessionManager(
 
     init {
         instance = this
-        // Start the foreground Service so Android sees mic usage properly
-        startNotificationService()
-        // Start wake-word loop immediately
-        startWakeWordLoop()
+        // Sync any legacy split-pref value so both files agree from startup.
+        val enabled = readWakeWordEnabled()
+        persistWakeWordEnabled(enabled)
+        if (enabled && shouldListenNow()) {
+            startNotificationService()
+            startWakeWordLoop()
+        }
+    }
+
+    private fun readWakeWordEnabled(): Boolean {
+        return if (voicePrefs.contains(KEY_WAKE_WORD_ENABLED)) {
+            voicePrefs.getBoolean(KEY_WAKE_WORD_ENABLED, false)
+        } else {
+            settingsPrefs.getBoolean(KEY_WAKE_WORD_ENABLED, false)
+        }
+    }
+
+    private fun persistWakeWordEnabled(enabled: Boolean) {
+        voicePrefs.edit().putBoolean(KEY_WAKE_WORD_ENABLED, enabled).apply()
+        settingsPrefs.edit().putBoolean(KEY_WAKE_WORD_ENABLED, enabled).apply()
+    }
+
+    private fun currentListeningMode(): String {
+        return settingsPrefs.getString(KEY_LISTENING_MODE, MODE_APP_ACTIVE) ?: MODE_APP_ACTIVE
+    }
+
+    private fun hasMicPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun shouldListenNow(): Boolean {
+        if (!readWakeWordEnabled()) return false
+        if (pausedForTest) return false
+        if (!hasMicPermission()) return false
+        return when (currentListeningMode()) {
+            MODE_ALWAYS_ON -> true
+            MODE_APP_ACTIVE -> isAppInForeground
+            MODE_MANUAL -> false
+            else -> isAppInForeground
+        }
+    }
+
+    // ── Lifecycle hooks from MainActivity ─────────────────────────────────────
+
+    fun onAppResumed() {
+        isAppInForeground = true
+        val enabled = readWakeWordEnabled()
+        _uiState.update { it.copy(isWakeWordEnabled = enabled) }
+        if (enabled && shouldListenNow()) {
+            if (_uiState.value.state == VoiceState.IDLE || _uiState.value.state == VoiceState.ERROR) {
+                if (currentListeningMode() == MODE_ALWAYS_ON) {
+                    startNotificationService()
+                }
+                startWakeWordLoop()
+            }
+        }
+    }
+
+    fun onAppPaused() {
+        isAppInForeground = false
+        val mode = currentListeningMode()
+        if (mode != MODE_ALWAYS_ON && _uiState.value.state == VoiceState.LISTENING_FOR_WAKE_WORD) {
+            Log.d(TAG, "Pausing wake-word loop in background (mode=$mode)")
+            stopWakeWordLoop()
+            _uiState.update { it.copy(state = VoiceState.IDLE) }
+            stopNotificationService()
+        }
+    }
+
+    // ── Test-mode coordination (prevents two AudioRecord instances colliding) ─
+
+    fun pauseForTest() {
+        pausedForTest = true
+        cooldownJob?.cancel()
+        if (_uiState.value.state == VoiceState.LISTENING_FOR_WAKE_WORD ||
+            _uiState.value.state == VoiceState.STARTING_WAKE_WORD
+        ) {
+            stopWakeWordLoop()
+            _uiState.update { it.copy(state = VoiceState.IDLE, error = null) }
+        }
+    }
+
+    fun resumeAfterTest() {
+        pausedForTest = false
+        if (shouldListenNow() &&
+            (_uiState.value.state == VoiceState.IDLE || _uiState.value.state == VoiceState.ERROR)
+        ) {
+            startWakeWordLoop()
+        }
     }
 
     // ── Wake-word loop ────────────────────────────────────────────────────────
 
     private fun startWakeWordLoop() {
-        if (!_uiState.value.isWakeWordEnabled) return
+        if (!readWakeWordEnabled() || !_uiState.value.isWakeWordEnabled) {
+            stopWakeWordLoop()
+            stopNotificationService()
+            _uiState.update { it.copy(state = VoiceState.IDLE, isWakeWordEnabled = false) }
+            return
+        }
+        if (pausedForTest) return
+        if (!hasMicPermission()) {
+            stopWakeWordLoop()
+            stopNotificationService()
+            _uiState.update {
+                it.copy(
+                    state = VoiceState.ERROR,
+                    error = "Microphone permission is required for wake word.",
+                )
+            }
+            return
+        }
+        if (!shouldListenNow()) {
+            stopWakeWordLoop()
+            _uiState.update { it.copy(state = VoiceState.IDLE) }
+            return
+        }
+
         val currentState = _uiState.value.state
         if (currentState != VoiceState.IDLE && currentState != VoiceState.ERROR) return
 
-        _uiState.update { it.copy(state = VoiceState.LISTENING_FOR_WAKE_WORD, transcript = "", error = null) }
-        Log.d(TAG, "Starting wake-word loop")
+        val phrase = settingsPrefs.getString(KEY_WAKE_WORD, "Hey RHIVII") ?: "Hey RHIVII"
+        _uiState.update {
+            it.copy(
+                state = VoiceState.LISTENING_FOR_WAKE_WORD,
+                wakePhrase = phrase,
+                transcript = "",
+                error = null,
+            )
+        }
+        Log.d(TAG, "Starting offline Sherpa-ONNX wake-word loop (mode=${currentListeningMode()})")
 
         wakeWordEngine?.stop()
         wakeWordEngine?.destroy()
-        wakeWordEngine = SpeechRecognizerWakeWordEngine(context.applicationContext)
+        wakeWordEngine = SherpaOnnxWakeWordEngine(context.applicationContext)
         wakeWordEngine!!.start(
             onWakeWordDetected = { transcript -> onWakeWordDetected(transcript) },
-            onError = { msg -> Log.e(TAG, "Wake-word error: $msg") }
+            onError = { msg ->
+                Log.e(TAG, "Wake-word error: $msg")
+                stopWakeWordLoop()
+                _uiState.update {
+                    it.copy(
+                        state = VoiceState.ERROR,
+                        error = "Wake word unavailable: $msg",
+                    )
+                }
+            },
         )
     }
 
@@ -88,10 +234,9 @@ class VoiceSessionManager(
 
     private fun onWakeWordDetected(spokenText: String? = null) {
         if (_uiState.value.state != VoiceState.LISTENING_FOR_WAKE_WORD) return
-        Log.d(TAG, "Wake word detected! spokenText=$spokenText, isAppInForeground=$isAppInForeground")
+        Log.i(TAG, "Wake word detected! spokenText=$spokenText, isAppInForeground=$isAppInForeground")
 
-        // If the app is in the background (user is on Home screen or another app),
-        // launch the translucent floating Siri Assistant overlay!
+        // If app is in the background, launch the translucent floating Assistant overlay too
         if (!isAppInForeground) {
             launchAssistantOverlay()
         }
@@ -101,30 +246,44 @@ class VoiceSessionManager(
         val cleaned = spokenText?.let { cleanWakeWord(it) }?.trim()
 
         if (!cleaned.isNullOrBlank() && !isOnlyGreeting(cleaned)) {
-            // User spoke the full command along with the wake word! (e.g. "Hey remind me to buy milk tomorrow at 5pm")
             Log.d(TAG, "Full command received with wake word: '$cleaned'")
             _uiState.update { it.copy(state = VoiceState.PROCESSING_COMMAND, transcript = cleaned) }
             commandProcessor(cleaned)
         } else {
-            // User only said "Hey" or "Hello" — open the Siri listening mode!
-            Log.d(TAG, "Greeting/wake word only — listening for follow-up command...")
-            _uiState.update { it.copy(state = VoiceState.WAKE_WORD_DETECTED) }
+            Log.d(TAG, "Wake word only — opening listening floater for follow-up command...")
+            _uiState.update { it.copy(state = VoiceState.WAKE_WORD_DETECTED, transcript = "", error = null) }
             coroutineScope.launch(Dispatchers.Main) {
-                delay(600)
+                delay(450)
                 startCommandListening()
             }
         }
     }
 
+    private fun normalizeWakeLabel(text: String): String {
+        return text
+            .trim()
+            .removePrefix("@")
+            .replace("_", " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
     private fun cleanWakeWord(transcript: String): String {
-        return transcript
-            .replace(Regex("(?i)^(hey rhivii|hey rhivi|rhivii|rhivi|hey voicereminder|hey voicebox|hey assistant|hey jarvis|hey siri|hey google|ok google|okay google|hey|hello|hi|ok voice|okay|voicebox|voice box|voice reminder|voicereminder|suno|batao)\\s*"), "")
+        val normalized = normalizeWakeLabel(transcript)
+        return normalized
+            .replace(
+                Regex("(?i)^(hey rhivii|hey rhivi|hi rhivii|hi rhivi|okay rhivii|okay rhivi|ok rhivii|rhivii|rhivi|hey voicereminder|hey voicebox|hey assistant|hey jarvis|hey siri|hey google|ok google|okay google|hey|hello|hi|ok voice|okay|voicebox|voice box|voice reminder|voicereminder|suno|batao)\\s*"),
+                "",
+            )
             .trim()
     }
 
     private fun isOnlyGreeting(text: String): Boolean {
-        val t = text.lowercase().trim()
-        return t.isBlank() || t in listOf("hello", "hey", "hi", "rhivii", "rhivi", "siri", "jarvis", "alexa", "ok", "okay", "suno", "batao")
+        val t = normalizeWakeLabel(text).lowercase()
+        return t.isBlank() || t in listOf(
+            "hello", "hey", "hi", "rhivii", "rhivi", "hey rhivii", "hi rhivii",
+            "okay rhivii", "ok rhivii", "siri", "jarvis", "alexa", "ok", "okay", "suno", "batao",
+        )
     }
 
     private fun launchAssistantOverlay() {
@@ -139,14 +298,23 @@ class VoiceSessionManager(
         }
     }
 
-    // ── Manual trigger (mic button) ───────────────────────────────────────────
+    // ── Manual trigger (mic button or tapping floating pill) ──────────────────
 
     fun manualTrigger() {
+        cooldownJob?.cancel()
         stopWakeWordLoop()
         destroyCommandRecognizer()
-        _uiState.update { it.copy(state = VoiceState.WAKE_WORD_DETECTED, transcript = "", error = null, response = null) }
+        if (!hasMicPermission()) {
+            _uiState.update {
+                it.copy(state = VoiceState.ERROR, error = "Microphone permission required.")
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(state = VoiceState.WAKE_WORD_DETECTED, transcript = "", error = null, response = null)
+        }
         coroutineScope.launch(Dispatchers.Main) {
-            delay(500)
+            delay(350)
             startCommandListening()
         }
     }
@@ -188,7 +356,8 @@ class VoiceSessionManager(
                 }
                 override fun onError(error: Int) {
                     if (error == SpeechRecognizer.ERROR_NO_MATCH ||
-                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                    ) {
                         returnToIdle("Timeout")
                     } else {
                         handleError("Recognition error: $error")
@@ -212,10 +381,7 @@ class VoiceSessionManager(
     private fun handleCommandResult(transcript: String) {
         destroyCommandRecognizer()
 
-        val cleaned = transcript
-            .replace(Regex("(?i)^(hey rhivii|hey rhivi|rhivii|rhivi|hey voicereminder|hey voicebox|hey assistant|hey jarvis|hey siri|hey|hello|hi|ok google|okay|voicebox|voice box|voice reminder|voicereminder|suno|batao)\\s*"), "")
-            .trim()
-
+        val cleaned = cleanWakeWord(transcript)
         val finalCommand = if (cleaned.isNotBlank()) cleaned else transcript.trim()
 
         if (finalCommand.isBlank()) {
@@ -249,11 +415,45 @@ class VoiceSessionManager(
     }
 
     fun setWakeWordEnabled(enabled: Boolean) {
-        _uiState.update { it.copy(isWakeWordEnabled = enabled) }
+        cooldownJob?.cancel()
+        persistWakeWordEnabled(enabled)
+        _uiState.update {
+            it.copy(
+                isWakeWordEnabled = enabled,
+                wakePhrase = settingsPrefs.getString(KEY_WAKE_WORD, "Hey RHIVII") ?: "Hey RHIVII",
+                error = null,
+            )
+        }
         if (enabled) {
-            startWakeWordLoop()
+            if (!hasMicPermission()) {
+                stopWakeWordLoop()
+                stopNotificationService()
+                _uiState.update {
+                    it.copy(state = VoiceState.ERROR, error = "Microphone permission is required.")
+                }
+                return
+            }
+            if (currentListeningMode() == MODE_MANUAL) {
+                // Keep prefs consistent if called directly while mode was manual
+                stopWakeWordLoop()
+                stopNotificationService()
+                _uiState.update { it.copy(state = VoiceState.IDLE, transcript = "", error = null) }
+                return
+            }
+            if (currentListeningMode() == MODE_ALWAYS_ON || isAppInForeground) {
+                startNotificationService()
+                if (_uiState.value.state == VoiceState.IDLE ||
+                    _uiState.value.state == VoiceState.ERROR ||
+                    _uiState.value.state == VoiceState.LISTENING_FOR_WAKE_WORD
+                ) {
+                    _uiState.update { it.copy(state = VoiceState.IDLE) }
+                    startWakeWordLoop()
+                }
+            }
         } else {
             stopWakeWordLoop()
+            stopNotificationService()
+            RhiviiOverlayService.stop(context)
             _uiState.update { it.copy(state = VoiceState.IDLE, transcript = "", error = null) }
         }
     }
@@ -286,7 +486,6 @@ class VoiceSessionManager(
 
     fun completeCommand(result: VoiceCommandResult) {
         _uiState.update { it.copy(state = VoiceState.SPEAKING_RESPONSE, response = result) }
-        // Fallback: if TTS callback doesn't arrive within 6s, return to idle
         coroutineScope.launch(Dispatchers.Main) {
             delay(6000)
             if (_uiState.value.state == VoiceState.SPEAKING_RESPONSE) {
@@ -298,7 +497,7 @@ class VoiceSessionManager(
     fun onTtsFinished() {
         if (_uiState.value.state == VoiceState.SPEAKING_RESPONSE) {
             coroutineScope.launch(Dispatchers.Main) {
-                delay(1200) // Keep card visible for 1.2s so user can see the confirmation
+                delay(1200)
                 returnToIdle("TTS finished")
             }
         }
@@ -315,9 +514,11 @@ class VoiceSessionManager(
         Log.e(TAG, "Error: $message")
         destroyCommandRecognizer()
         _uiState.update { it.copy(state = VoiceState.ERROR, error = message) }
-        coroutineScope.launch {
-            delay(2000)
-            returnToIdle()
+        coroutineScope.launch(Dispatchers.Main) {
+            delay(2500)
+            if (_uiState.value.state == VoiceState.ERROR) {
+                returnToIdle()
+            }
         }
     }
 
@@ -325,13 +526,20 @@ class VoiceSessionManager(
         Log.d(TAG, "Returning to IDLE${if (reason.isNotBlank()) ": $reason" else ""}")
         destroyCommandRecognizer()
         _uiState.update {
-            it.copy(state = VoiceState.IDLE, transcript = "", waveformAmplitude = 0f,
-                error = null, response = null)
+            it.copy(
+                state = VoiceState.IDLE,
+                transcript = "",
+                waveformAmplitude = 0f,
+                error = null,
+                response = null,
+            )
         }
         cooldownJob?.cancel()
         cooldownJob = coroutineScope.launch(Dispatchers.Main) {
-            delay(1200)       // mic release window before reopening
-            startWakeWordLoop()
+            delay(900) // mic release window before reopening offline Sherpa-ONNX loop
+            if (shouldListenNow()) {
+                startWakeWordLoop()
+            }
         }
     }
 
@@ -363,13 +571,16 @@ class VoiceSessionManager(
         destroyCommandRecognizer()
         timeoutJob?.cancel()
         cooldownJob?.cancel()
-        // Stop the notification service
-        context.stopService(Intent(context, WakeWordService::class.java))
+        stopNotificationService()
+        if (instance === this) {
+            instance = null
+        }
     }
 
     // ── Notification service (foreground mic declaration only) ────────────────
 
     private fun startNotificationService() {
+        if (!hasMicPermission()) return
         val intent = Intent(context, WakeWordService::class.java)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -380,5 +591,11 @@ class VoiceSessionManager(
         } catch (e: Exception) {
             Log.e(TAG, "Could not start WakeWordService", e)
         }
+    }
+
+    private fun stopNotificationService() {
+        try {
+            context.stopService(Intent(context, WakeWordService::class.java))
+        } catch (_: Exception) {}
     }
 }

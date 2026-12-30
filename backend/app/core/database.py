@@ -9,18 +9,29 @@ from app.core.config import get_settings
 
 settings = get_settings()
 
-_connect_args = {}
-if settings.database_url.startswith("sqlite"):
+_db_url = settings.database_url.strip()
+if _db_url.startswith("postgres://"):
+    _db_url = "postgresql+psycopg://" + _db_url[len("postgres://"):]
+elif _db_url.startswith("postgresql://"):
+    _db_url = "postgresql+psycopg://" + _db_url[len("postgresql://"):]
+
+_connect_args: dict = {}
+if _db_url.startswith("sqlite"):
     _connect_args = {"check_same_thread": False}
+elif "psycopg" in _db_url or _db_url.startswith("postgresql"):
+    # Disable server-side prepared statements so Supabase Transaction Pooler (port 6543 / PgBouncer)
+    # works cleanly without DuplicatePreparedStatement errors.
+    _connect_args = {"prepare_threshold": None}
 
 engine = create_engine(
-    settings.database_url,
+    _db_url,
     connect_args=_connect_args,
-    pool_pre_ping=not settings.database_url.startswith("sqlite"),
+    pool_pre_ping=not _db_url.startswith("sqlite"),
+    pool_recycle=300,
     future=True,
 )
 
-if settings.database_url.startswith("sqlite"):
+if _db_url.startswith("sqlite"):
     @event.listens_for(engine, "connect")
     def _set_sqlite_pragma(dbapi_connection, _connection_record):
         cursor = dbapi_connection.cursor()

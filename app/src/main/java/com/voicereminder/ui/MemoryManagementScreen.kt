@@ -95,7 +95,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.voicereminder.R
-import com.voicereminder.network.VoiceboxApiClient
+import com.voicereminder.network.RhiviiBackendClient
 import com.voicereminder.ui.components.EmptyStateView
 import com.voicereminder.ui.components.RhiviiSearchEmptyState
 import com.voicereminder.ui.components.SkeletonLoader
@@ -250,20 +250,25 @@ fun MemoryManagementScreen(
     LaunchedEffect(Unit) {
         isSyncing = true
         runCatching {
-            val res = VoiceboxApiClient.get().getMemories()
+            val res = RhiviiBackendClient.get().getMemories()
             if (res.isSuccessful) {
-                val remote = res.body().orEmpty()
+                @Suppress("UNCHECKED_CAST")
+                val remote = (res.body()?.get("items") as? List<Map<String, Any?>>).orEmpty()
                 if (remote.isNotEmpty()) {
                     val existingIds = memories.map { it.id }.toSet()
                     val now = System.currentTimeMillis()
-                    val merged = memories + remote.filter { it.id !in existingIds }.map { r ->
+                    val merged = memories + remote.mapNotNull { item ->
+                        val id = item["id"]?.toString() ?: return@mapNotNull null
+                        if (id in existingIds) return@mapNotNull null
+                        val cat = item["category"]?.toString() ?: "preference"
+                        val content = item["content"]?.toString() ?: ""
                         SavedMemoryItem(
-                            id = r.id,
-                            title = r.category.replaceFirstChar { it.uppercase() },
-                            description = r.content,
-                            bucket = mapBackendCategoryToBucket(r.category),
-                            subCategory = r.category.replaceFirstChar { it.uppercase() },
-                            tags = listOf(r.category),
+                            id = id,
+                            title = cat.replaceFirstChar { it.uppercase() },
+                            description = content,
+                            bucket = mapBackendCategoryToBucket(cat),
+                            subCategory = cat.replaceFirstChar { it.uppercase() },
+                            tags = listOf(cat),
                             createdAtMs = now,
                             updatedAtMs = now,
                             source = "Synced from RHIVII",

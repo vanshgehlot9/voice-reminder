@@ -51,6 +51,7 @@ fun LoginScreen(
     val isLoading = authState is AuthState.Loading
     val errorMessage = (authState as? AuthState.Error)?.message
     val focusManager = LocalFocusManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     LaunchedEffect(authState) {
         if (authState is AuthState.Success) {
@@ -134,7 +135,7 @@ fun LoginScreen(
                 keyboardActions = KeyboardActions(
                     onDone = {
                         focusManager.clearFocus()
-                        viewModel.login(email, password)
+                        viewModel.login(email, password, context)
                     }
                 ),
                 trailingIcon = {
@@ -182,7 +183,7 @@ fun LoginScreen(
             Button(
                 onClick = {
                     focusManager.clearFocus()
-                    viewModel.login(email, password)
+                    viewModel.login(email, password, context)
                 },
                 enabled = !isLoading,
                 modifier = Modifier
