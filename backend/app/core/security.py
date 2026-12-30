@@ -59,6 +59,38 @@ def verify_supabase_jwt(token: str, jwt_secret: str) -> dict:
     return payload
 
 
+def _verify_via_supabase_api(token: str, supabase_url: str, anon_key: str) -> dict:
+    """
+    Fallback verifier for ES256/RS256/rotated Supabase Auth JWTs.
+    Validates the token directly with Supabase Auth `/auth/v1/user`.
+    """
+    import urllib.error
+    import urllib.request
+
+    url = f"{supabase_url.rstrip('/')}/auth/v1/user"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "apikey": anon_key,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8.0) as resp:
+            if resp.status != 200:
+                raise ValueError(f"Supabase rejected token ({resp.status})")
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise ValueError(f"Supabase rejected token ({exc.code})") from exc
+    if not data.get("id"):
+        raise ValueError("Supabase user payload missing id")
+    return {
+        "sub": str(data["id"]),
+        "email": str(data.get("email", "")),
+        "role": str(data.get("role", "authenticated")),
+    }
+
+
 def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
 ) -> AuthenticatedUser:
@@ -70,19 +102,31 @@ def get_current_user(
         )
 
     token = credentials.credentials.strip()
-    if not settings.supabase_jwt_secret:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="SUPABASE_JWT_SECRET is not configured on the server.",
-        )
+    payload: Optional[dict] = None
 
-    try:
-        payload = verify_supabase_jwt(token, settings.supabase_jwt_secret)
-    except Exception as exc:
+    # 1. Fast local HS256 verification when SUPABASE_JWT_SECRET matches
+    if settings.supabase_jwt_secret:
+        try:
+            payload = verify_supabase_jwt(token, settings.supabase_jwt_secret)
+        except Exception:
+            payload = None
+
+    # 2. Secure live verification via Supabase Auth (supports ES256/RS256/rotated keys)
+    if payload is None and settings.supabase_url and settings.supabase_anon_key:
+        try:
+            payload = _verify_via_supabase_api(
+                token,
+                settings.supabase_url,
+                settings.supabase_anon_key,
+            )
+        except Exception:
+            payload = None
+
+    if payload is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired access token.",
-        ) from exc
+        )
 
     email = str(payload.get("email", "")).lower()
     role = str(payload.get("role", "authenticated"))
