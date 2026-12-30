@@ -509,6 +509,7 @@ fun VoiceWakeWordSettingsScreen(
                         isTestingWakeWord = true
                         wakeWordTestResult = "Listening offline (silent) — say \"$selectedWakeWord\"..."
                         VoiceSessionManager.instance?.pauseForTest()
+                        SherpaOnnxWakeWordEngine.resetCrashGuard(context)
                         val engine = SherpaOnnxWakeWordEngine(context.applicationContext)
                         testEngine = engine
                         engine.start(

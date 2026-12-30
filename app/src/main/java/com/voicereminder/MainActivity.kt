@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material3.Scaffold
@@ -82,6 +83,17 @@ import com.voicereminder.viewmodel.ReminderViewModel
 class VoiceReminderApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                getSharedPreferences("rhivii_crash_prefs", MODE_PRIVATE)
+                    .edit()
+                    .putString("last_crash", "${throwable.javaClass.name}: ${throwable.message}\n${android.util.Log.getStackTraceString(throwable).take(4000)}")
+                    .putLong("last_crash_ms", System.currentTimeMillis())
+                    .commit()
+            }
+            defaultHandler?.uncaughtException(thread, throwable)
+        }
         // Initialize Rive native runtime once at application startup
         app.rive.runtime.kotlin.core.Rive.init(this)
         // Create notification channel on app start (safe to call repeatedly)
@@ -158,6 +170,7 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.background,
                 ) {
                     VoiceReminderAppUI()
+                    CrashDiagnosticDialogIfPresent()
                 }
             }
         }
@@ -178,8 +191,17 @@ class MainActivity : ComponentActivity() {
             com.voicereminder.voice.VoiceSessionManager.PREFS_VOICE,
             MODE_PRIVATE,
         ).getBoolean(com.voicereminder.voice.VoiceSessionManager.KEY_WAKE_WORD_ENABLED, false)
+        val listeningMode = getSharedPreferences(
+            com.voicereminder.voice.VoiceSessionManager.PREFS_VOICE_SETTINGS,
+            MODE_PRIVATE,
+        ).getString(
+            com.voicereminder.voice.VoiceSessionManager.KEY_LISTENING_MODE,
+            com.voicereminder.voice.VoiceSessionManager.MODE_APP_ACTIVE,
+        )
         if (wakeEnabled &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            listeningMode == com.voicereminder.voice.VoiceSessionManager.MODE_ALWAYS_ON &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this))
         ) {
             com.voicereminder.voice.RhiviiOverlayService.start(this)
         }
@@ -1390,4 +1412,56 @@ private fun VoiceReminderAppUI() {
         }
     }
     }
+}
+
+@Composable
+private fun CrashDiagnosticDialogIfPresent() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember {
+        context.getSharedPreferences("rhivii_crash_prefs", android.content.Context.MODE_PRIVATE)
+    }
+    var crashText by remember {
+        mutableStateOf(prefs.getString("last_crash", null)?.takeIf { it.isNotBlank() })
+    }
+    val log = crashText ?: return
+    val scroll = androidx.compose.foundation.rememberScrollState()
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = {
+            prefs.edit().remove("last_crash").remove("last_crash_ms").apply()
+            crashText = null
+        },
+        title = { androidx.compose.material3.Text("Previous Crash Details") },
+        text = {
+            androidx.compose.foundation.layout.Column(
+                modifier = Modifier.verticalScroll(scroll),
+            ) {
+                androidx.compose.material3.Text(
+                    text = log.take(2000),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(
+                onClick = {
+                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                        as? android.content.ClipboardManager
+                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("RHIVII Crash", log))
+                },
+            ) {
+                androidx.compose.material3.Text("Copy")
+            }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(
+                onClick = {
+                    prefs.edit().remove("last_crash").remove("last_crash_ms").apply()
+                    crashText = null
+                },
+            ) {
+                androidx.compose.material3.Text("Dismiss")
+            }
+        },
+    )
 }

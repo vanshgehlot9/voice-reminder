@@ -39,6 +39,12 @@ android {
         buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
 
+        // Build for modern 64-bit Android phones only — drops unused x86/x86_64/armeabi-v7a
+        // native libs (~125 MB savings from Sherpa-ONNX & ONNX Runtime).
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+
         // Increase timeout for slow networks (2G/3G on low-end devices)
         buildConfigField("Long", "NETWORK_TIMEOUT_SECONDS", "120L")
     }

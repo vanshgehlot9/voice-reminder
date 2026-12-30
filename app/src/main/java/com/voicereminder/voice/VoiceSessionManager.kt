@@ -77,10 +77,28 @@ class VoiceSessionManager(
         instance = this
         // Sync any legacy split-pref value so both files agree from startup.
         val enabled = readWakeWordEnabled()
-        persistWakeWordEnabled(enabled)
-        if (enabled && shouldListenNow()) {
-            startNotificationService()
-            startWakeWordLoop()
+        if (enabled && SherpaOnnxWakeWordEngine.isNativeCrashGuardTripped(context)) {
+            Log.w(TAG, "Disabling wake word automatically after previous native startup crash")
+            persistWakeWordEnabled(false)
+            _uiState.update {
+                it.copy(
+                    isWakeWordEnabled = false,
+                    state = VoiceState.ERROR,
+                    error = "Wake word was paused after an unexpected crash. Tap Enable in Voice Settings to retry.",
+                )
+            }
+        } else {
+            persistWakeWordEnabled(enabled)
+            if (enabled && shouldListenNow()) {
+                // Delay startup slightly so Compose/Rive first frame finishes cleanly before FGS + ONNX load.
+                cooldownJob = coroutineScope.launch(Dispatchers.Main) {
+                    delay(1200)
+                    if (shouldListenNow() && isAppInForeground) {
+                        startNotificationService()
+                        startWakeWordLoop()
+                    }
+                }
+            }
         }
     }
 
@@ -123,6 +141,17 @@ class VoiceSessionManager(
     fun onAppResumed() {
         isAppInForeground = true
         val enabled = readWakeWordEnabled()
+        if (enabled && SherpaOnnxWakeWordEngine.isNativeCrashGuardTripped(context)) {
+            persistWakeWordEnabled(false)
+            _uiState.update {
+                it.copy(
+                    isWakeWordEnabled = false,
+                    state = VoiceState.ERROR,
+                    error = "Wake word paused after a crash. Tap Enable in Voice Settings to retry.",
+                )
+            }
+            return
+        }
         _uiState.update { it.copy(isWakeWordEnabled = enabled) }
         if (enabled && shouldListenNow()) {
             if (_uiState.value.state == VoiceState.IDLE || _uiState.value.state == VoiceState.ERROR) {
@@ -417,6 +446,10 @@ class VoiceSessionManager(
     fun setWakeWordEnabled(enabled: Boolean) {
         cooldownJob?.cancel()
         persistWakeWordEnabled(enabled)
+        if (enabled) {
+            // Explicit user toggle clears any previous native crash-guard pause so they can retry.
+            SherpaOnnxWakeWordEngine.resetCrashGuard(context)
+        }
         _uiState.update {
             it.copy(
                 isWakeWordEnabled = enabled,
@@ -581,6 +614,19 @@ class VoiceSessionManager(
 
     private fun startNotificationService() {
         if (!hasMicPermission()) return
+        // On Android 12+ / 14+, only call startForegroundService while the app is in foreground.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isAppInForeground) {
+            Log.d(TAG, "Skipping WakeWordService FGS launch while app is not in foreground")
+            return
+        }
+        // On Android 13+, skip FGS notification if POST_NOTIFICATIONS is denied to avoid OEM FGS crashes.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            Log.d(TAG, "Skipping WakeWordService FGS launch without POST_NOTIFICATIONS permission")
+            return
+        }
         val intent = Intent(context, WakeWordService::class.java)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
